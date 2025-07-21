@@ -15,6 +15,7 @@ class SiteParser:
             'Шумилино': 'c621986',
             'Витебск': 'c620127',
             'Минск': 'c625144',
+            'Лепель': 'c625743',
         }
 
     def prepare_url(self, city_from: str, city_to: str, date: str):

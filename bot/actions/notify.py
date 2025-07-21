@@ -12,7 +12,7 @@ class Notify(BaseAction):
     def __init__(self, bot):
         super().__init__(bot)
         self.markups = NotifyMarkups()
-        self.max_dates = 3
+        self.max_dates = 10
         self.db_scheme = {
             'date': '',
         }

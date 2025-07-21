@@ -30,8 +30,8 @@ class Track(BaseAction):
     def __init__(self, bot):
         super().__init__(bot)
         self.markups = TrackMarkups()
-        self.max_tracks = 3
-        self.max_history = 3
+        self.max_tracks = 10
+        self.max_history = 5
         self.db_scheme = {
             'date': '',
             'from': '',
