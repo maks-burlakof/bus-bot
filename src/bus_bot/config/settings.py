@@ -1,0 +1,50 @@
+from pathlib import Path
+from typing import Literal
+from zoneinfo import ZoneInfo
+
+from pydantic import AliasChoices, Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        populate_by_name=True,
+    )
+
+    bot_token: SecretStr = Field(validation_alias=AliasChoices("BOT_TOKEN", "TOKEN"))
+    admin_chat_id: int = Field(validation_alias=AliasChoices("ADMIN_CHAT_ID", "ADMIN_ID"))
+    database_path: Path = Path("data/users.db")
+    routeby_base_url: str = "https://route.by"
+    routeby_fallback_urls: str = "https://atlasbus.by"
+    log_level: str = "INFO"
+    log_dir: Path = Path("logs")
+    timezone: str = "Europe/Minsk"
+    environment: Literal["development", "production", "test"] = "production"
+    notify_check_from: str = "Шумилино"
+    notify_check_to: str = "Минск"
+    scheduler_enabled: bool = True
+    auto_migrate: bool = True
+    request_timeout_seconds: float = 20.0
+    notify_hour: int = 0
+    notify_minute: int = 0
+    track_interval_seconds: int = 60
+
+    @property
+    def fallback_urls(self) -> tuple[str, ...]:
+        urls = [item.strip() for item in self.routeby_fallback_urls.split(",") if item.strip()]
+        return tuple(url for url in urls if url.rstrip("/") != self.routeby_base_url.rstrip("/"))
+
+    @property
+    def tz(self) -> ZoneInfo:
+        return ZoneInfo(self.timezone)
+
+    @property
+    def log_file(self) -> Path:
+        return self.log_dir / "bus_bot.log"
+
+    @property
+    def is_production(self) -> bool:
+        return self.environment == "production"

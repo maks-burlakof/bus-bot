@@ -1,0 +1,278 @@
+import asyncio
+from time import perf_counter
+
+import structlog
+from aiogram import Bot, Dispatcher
+from aiogram.client.default import DefaultBotProperties
+from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.types import ErrorEvent
+
+from bus_bot.adapters.clock import SystemClock
+from bus_bot.adapters.db.migrations import MigrationReport, run_migrations
+from bus_bot.adapters.db.sqlite import SqliteDatabase
+from bus_bot.adapters.providers.routeby import RouteByRideProvider
+from bus_bot.adapters.telegram.notifier import AiogramNotifier
+from bus_bot.config.settings import Settings
+from bus_bot.domain.models import SystemStateKey
+from bus_bot.drivers.telegram.middleware import ContextMiddleware
+from bus_bot.drivers.telegram.texts import MessageCatalog
+from bus_bot.use_cases.announcements import SendAnnouncementUseCase
+from bus_bot.use_cases.database_view import GetDatabaseViewUseCase
+from bus_bot.use_cases.feedback import SubmitFeedbackUseCase
+from bus_bot.use_cases.invites import GenerateInviteCodesUseCase, ListInviteCodesUseCase, RegisterUserUseCase
+from bus_bot.use_cases.notifications import (
+    AddNotifyDateUseCase,
+    CheckNotifyDateUseCase,
+    GetNotifySubscriptionUseCase,
+    ListNotifyDatesUseCase,
+    MarkNotifyNotifiedUseCase,
+    NotifyUsersJobUseCase,
+    RemoveNotifyDateUseCase,
+)
+from bus_bot.use_cases.search import (
+    AddFavoriteUseCase,
+    CleanSearchHistoryUseCase,
+    GetFavoriteUseCase,
+    ListFavoritesUseCase,
+    RecentSearchesUseCase,
+    RemoveFavoriteUseCase,
+    SearchRidesUseCase,
+)
+from bus_bot.use_cases.system import (
+    GetSystemStatusUseCase,
+    InitializeSystemUseCase,
+    UpdateSystemStateUseCase,
+)
+from bus_bot.use_cases.tracking import (
+    AddTrackedRideUseCase,
+    CheckTrackedRideUseCase,
+    ListTrackedRidesUseCase,
+    MarkTrackFoundUseCase,
+    PrepareTrackSelectionUseCase,
+    RemoveTrackedRideUseCase,
+    TestTrackUseCase,
+    TrackRidesJobUseCase,
+)
+from bus_bot.use_cases.users import (
+    BanUserUseCase,
+    GetStatisticsUseCase,
+    GetUserOverviewUseCase,
+    GetUserUseCase,
+    IsUserActiveUseCase,
+    ListUsersUseCase,
+    StartUserUseCase,
+)
+
+logger = structlog.get_logger(__name__)
+
+
+class Container:
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        clock: SystemClock,
+        db: SqliteDatabase,
+        provider: RouteByRideProvider,
+        notifier: AiogramNotifier,
+        catalog: MessageCatalog,
+        bot: Bot,
+        dispatcher: Dispatcher,
+    ) -> None:
+        self.settings = settings
+        self.clock = clock
+        self.db = db
+        self.provider = provider
+        self.notifier = notifier
+        self.catalog = catalog
+        self.bot = bot
+        self.dispatcher = dispatcher
+        self.shutdown_event = asyncio.Event()
+
+        self.start_user = StartUserUseCase(
+            db,
+            clock,
+            admin_chat_id=settings.admin_chat_id,
+            default_timezone=settings.timezone,
+        )
+        self.get_user = GetUserUseCase(db)
+        self.is_user_active = IsUserActiveUseCase(db)
+        self.list_users = ListUsersUseCase(db)
+        self.ban_user = BanUserUseCase(db, clock)
+        self.statistics = GetStatisticsUseCase(db)
+        self.user_overview = GetUserOverviewUseCase(db)
+        self.register_user = RegisterUserUseCase(
+            db,
+            clock,
+            admin_chat_id=settings.admin_chat_id,
+            default_timezone=settings.timezone,
+        )
+        self.generate_invite_codes = GenerateInviteCodesUseCase(db, clock)
+        self.list_invite_codes = ListInviteCodesUseCase(db)
+        self.add_notify = AddNotifyDateUseCase(db, clock)
+        self.remove_notify = RemoveNotifyDateUseCase(db, clock)
+        self.get_notify = GetNotifySubscriptionUseCase(db)
+        self.list_notify = ListNotifyDatesUseCase(db)
+        self.check_notify = CheckNotifyDateUseCase(
+            provider,
+            check_from=settings.notify_check_from,
+            check_to=settings.notify_check_to,
+        )
+        self.notify_job = NotifyUsersJobUseCase(db, clock)
+        self.mark_notify_notified = MarkNotifyNotifiedUseCase(db, clock)
+        self.prepare_track = PrepareTrackSelectionUseCase(db, clock)
+        self.add_track = AddTrackedRideUseCase(db, clock)
+        self.remove_track = RemoveTrackedRideUseCase(db, clock)
+        self.list_tracks = ListTrackedRidesUseCase(db)
+        self.check_track = CheckTrackedRideUseCase(db, provider)
+        self.test_track = TestTrackUseCase(db, clock, provider)
+        self.track_job = TrackRidesJobUseCase(db, clock, provider)
+        self.mark_track_found = MarkTrackFoundUseCase(db, clock)
+        self.search_rides = SearchRidesUseCase(db, clock, provider)
+        self.clean_search_history = CleanSearchHistoryUseCase(db, clock)
+        self.recent_searches = RecentSearchesUseCase(db)
+        self.add_favorite = AddFavoriteUseCase(db, clock)
+        self.remove_favorite = RemoveFavoriteUseCase(db)
+        self.list_favorites = ListFavoritesUseCase(db)
+        self.get_favorite = GetFavoriteUseCase(db)
+        self.system_status = GetSystemStatusUseCase(db, clock)
+        self.update_system_state = UpdateSystemStateUseCase(db, clock)
+        self.initialize_system = InitializeSystemUseCase(db, clock)
+        self.submit_feedback = SubmitFeedbackUseCase(db, clock, notifier)
+        self.send_announcement = SendAnnouncementUseCase(db, clock, notifier)
+        self.database_view = GetDatabaseViewUseCase(db)
+
+    async def startup(self) -> MigrationReport | None:
+        report: MigrationReport | None = None
+        if self.settings.auto_migrate:
+            report = await run_migrations(self.settings.database_path, self.settings.timezone)
+            logger.info(
+                "database.migrated",
+                applied=report.applied,
+                users=report.imported_users,
+                tracks=report.imported_tracks,
+                notify=report.imported_notify,
+            )
+        await self.db.connect()
+        await self.initialize_system()
+        return report
+
+    async def shutdown(self) -> None:
+        await self.provider.close()
+        await self.db.close()
+        await self.bot.session.close()
+        logger.info("bot.stopped")
+
+    async def run_track_job(self) -> None:
+        started = perf_counter()
+        await self.update_system_state(SystemStateKey.REMINDER_TRACK_TIME, self.clock.now())
+        try:
+            outcome = await self.track_job()
+            sent = 0
+            for notification in outcome.notifications:
+                delivery = await self.notifier.send_seats_available(
+                    notification.user,
+                    notification.track,
+                    notification.ticket_url,
+                )
+                if delivery.ok:
+                    await self.mark_track_found(
+                        notification.track.id,
+                        notification.free_seats,
+                        notification.price,
+                    )
+                    sent += 1
+            duration = round(perf_counter() - started, 2)
+            logger.info(
+                "job.track_completed",
+                checked=outcome.checked,
+                expired=outcome.expired,
+                sent=sent,
+                duration_ms=int(duration * 1000),
+            )
+            if duration > 55:
+                logger.warning("job.track_slow", duration_ms=int(duration * 1000))
+        finally:
+            duration = round(perf_counter() - started, 2)
+            await self.update_system_state(
+                SystemStateKey.REMINDER_TRACK_EXECUTION_TIME,
+                duration,
+            )
+
+    async def run_notify_job(self) -> None:
+        started = perf_counter()
+        outcome = await self.notify_job()
+        sent = 0
+        for candidate in outcome.candidates:
+            delivery = await self.notifier.send_notify_available(
+                candidate.user,
+                candidate.subscription.travel_date,
+            )
+            if delivery.ok:
+                await self.mark_notify_notified(candidate.subscription.id)
+                sent += 1
+        logger.info(
+            "job.notify_completed",
+            candidates=len(outcome.candidates),
+            sent=sent,
+            expired=outcome.expired,
+            duration_ms=int((perf_counter() - started) * 1000),
+        )
+
+    async def handle_job_failure(self, job: str, error: BaseException) -> None:
+        await self.update_system_state(SystemStateKey.EXCEPTION_TIME, self.clock.now())
+        logger.exception("job.failed", job=job, error=type(error).__name__)
+        await self.notifier.send_admin_message(f"#error job={job} {type(error).__name__}: {error}")
+
+    async def notify_admin_of_error(self, error: BaseException) -> None:
+        logger.exception("bot.error", error=type(error).__name__)
+        await self.notifier.send_admin_message(f"#error {type(error).__name__}: {error}")
+
+
+async def build_container(settings: Settings) -> Container:
+    clock = SystemClock(settings.tz)
+    db = SqliteDatabase(settings.database_path)
+    provider = RouteByRideProvider(
+        settings.routeby_base_url,
+        settings.fallback_urls,
+        timeout=settings.request_timeout_seconds,
+    )
+    catalog = MessageCatalog()
+    bot = Bot(
+        token=settings.bot_token.get_secret_value(),
+        default=DefaultBotProperties(parse_mode=None),
+    )
+    notifier = AiogramNotifier(
+        bot,
+        catalog,
+        admin_chat_id=settings.admin_chat_id,
+        logger=structlog.get_logger("bus_bot.notifier"),
+    )
+    dispatcher = Dispatcher(storage=MemoryStorage())
+    container = Container(
+        settings,
+        clock=clock,
+        db=db,
+        provider=provider,
+        notifier=notifier,
+        catalog=catalog,
+        bot=bot,
+        dispatcher=dispatcher,
+    )
+    dispatcher["container"] = container
+    dispatcher.update.outer_middleware(ContextMiddleware())
+
+    @dispatcher.errors()
+    async def on_error(event: ErrorEvent, container: Container) -> bool:
+        logger.exception(
+            "update.failed",
+            update_id=event.update.update_id,
+            error=type(event.exception).__name__,
+        )
+        await container.notify_admin_of_error(event.exception)
+        return True
+
+    from bus_bot.drivers.telegram.router import build_root_router
+
+    dispatcher.include_router(build_root_router())
+    return container

@@ -1,28 +1,227 @@
-# Bot for reminders to order transport tickets
+# Bus Bot
 
-Telegram bot, which is designed to make life easier for those who uses the services of [route.by](https://route.by/), travels by minibuses and forget to book them.
-The bot will remind you in Telegram when the selected minibuses are available for order.
+[![CI](https://github.com/maks-burlakof/bus-bot/actions/workflows/ci.yml/badge.svg)](https://github.com/maks-burlakof/bus-bot/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/maks-burlakof/bus-bot?label=release)](https://github.com/maks-burlakof/bus-bot/releases/latest)
+[![Python](https://img.shields.io/badge/python-3.15-3776AB?logo=python&logoColor=white)](https://www.python.org/downloads/)
+[![Ruff](https://img.shields.io/badge/linting-ruff-261230)](https://docs.astral.sh/ruff/)
+[![mypy](https://img.shields.io/badge/type--checked-mypy-blue)](https://mypy-lang.org/)
+[![Docker](https://img.shields.io/badge/ghcr.io-bus--bot-2496ED?logo=docker&logoColor=white)](https://github.com/maks-burlakof/bus-bot/pkgs/container/bus-bot)
+[![License](https://img.shields.io/github/license/maks-burlakof/bus-bot)](COPYING)
+
+Telegram bot for [route.by](https://route.by) minibus tickets. It searches rides, watches
+for new dates and free seats, and sends a Telegram notification when something appears.
+The project is built with Clean Architecture, aiogram 3, async SQLite, pydantic-settings,
+structlog, uv, Docker and GitHub Actions.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  TG[Telegram] --> D[drivers: aiogram routers]
+  D --> UC[use cases]
+  UC --> P[ports]
+  P --> DB[SQLite adapter]
+  P --> RB[route.by adapter]
+  P --> N[Telegram notifier]
+  S[APScheduler] --> UC
+  W[workers / CLI] --> UC
+```
+
+```
+src/bus_bot/
+  domain/          entities, value objects, errors, constants
+  use_cases/       business rules, no framework imports
+  ports/           repository, provider and notifier interfaces
+  adapters/        SQLite, route.by HTTP client, aiogram notifier
+  drivers/         aiogram routers, keyboards, scheduler
+  config/          pydantic-settings, structlog JSON logging
+  workers/         one-shot reminder CLI
+  tools/           migrations and live smoke test
+```
+
+The domain and use-case layers do not import aiogram, aiosqlite or aiohttp. The transport,
+database and Telegram are adapters behind ports.
 
 ## Features
 
-- user registration by invitation codes
-- processing user requests
-- logging and error processing
+- dashboard-first Telegram UX: reply keyboard, inline control centre, breadcrumbs;
+- free-text route search: `Витебск Минск завтра`;
+- ride search with prices and free seats;
+- reminders when a date appears in the schedule;
+- tracking of a specific departure and notification when seats appear;
+- favourite routes and recent search history;
+- registration by invite code;
+- admin panel: users, ban, invite codes, database view, JSON logs, system status,
+  announcements and shutdown;
+- one Docker Compose service: polling bot plus in-process scheduler;
+- JSON logs with masking of usernames, names, ids, invite codes and secrets.
 
-### Features for all users
+## Quick start
 
-- receive notifications about the availability of selected minibuses
-- receiving information from the order page on the site [route.by](https://route.by/)
-- receive notifications about the availability of free seats on the selected minibuses
-- send feedback to administrator
+### Docker Compose
 
-### Administrator features
+```bash
+cp .env.example .env
+# edit BOT_TOKEN and ADMIN_CHAT_ID
 
-- all the features of ordinary users
-- sending announcements to all bot users
-- work with users
-  - see the list of registered users
-  - ban users
-- view the contents of the database
-- view the log file, clear it
-- view available invitation codes and create them
+docker compose up -d --build
+docker compose logs -f bot
+```
+
+The bot and the reminder scheduler run in one container. SQLite data lives in `./data`.
+
+To import an existing legacy database, put it at `./data/users.db` before the first start.
+The app migrates it automatically and keeps a timestamped backup next to the database.
+
+### Local development
+
+```bash
+uv sync
+uv run pre-commit install
+uv run python -m bus_bot
+```
+
+`uv` installs Python 3.15 from `.python-version` when needed.
+
+## Environment
+
+| Variable | Default | Description |
+|---|---|---|
+| `BOT_TOKEN` (legacy `TOKEN`) | required | Telegram bot token |
+| `ADMIN_CHAT_ID` | required | Telegram chat id of the administrator |
+| `DATABASE_PATH` | `data/users.db` | SQLite file path |
+| `ROUTEBY_BASE_URL` | `https://route.by` | route.by API base URL |
+| `ROUTEBY_FALLBACK_URLS` | `https://atlasbus.by` | comma-separated fallback domains |
+| `LOG_LEVEL` | `INFO` | log level |
+| `LOG_DIR` | `logs` | JSON log directory |
+| `TIMEZONE` | `Europe/Minsk` | application timezone |
+| `ENVIRONMENT` | `production` | `development`, `production` or `test` |
+| `SCHEDULER_ENABLED` | `true` | run the in-process scheduler |
+| `AUTO_MIGRATE` | `true` | migrate the database on startup |
+| `NOTIFY_CHECK_FROM` | `Шумилино` | route used by the date check button |
+| `NOTIFY_CHECK_TO` | `Минск` | route used by the date check button |
+| `NOTIFY_HOUR` | `0` | daily notify job hour |
+| `NOTIFY_MINUTE` | `0` | daily notify job minute |
+| `TRACK_INTERVAL_SECONDS` | `60` | track job interval |
+
+## Commands
+
+```bash
+uv run python -m bus_bot                          # bot + scheduler
+uv run python -m bus_bot.workers.reminder -a track
+uv run python -m bus_bot.workers.reminder -a notify
+uv run python -m bus_bot.tools.migrate --database data/users.db
+uv run pytest --cov=bus_bot
+uv run mypy src
+uv run ruff check src tests
+```
+
+The bot also accepts the legacy `python main.py` entry point; it calls the same application.
+
+## Database
+
+SQLite is the only adapter. The schema is normalised into `users`,
+`notify_subscriptions`, `tracked_rides`, `search_history`, `favorite_routes`,
+`invite_codes`, `system_state`, `feedback_messages` and `announcements`.
+
+- timestamps are stored in UTC as ISO 8601;
+- travel dates are `YYYY-MM-DD`, departure times are `HH:MM`;
+- foreign keys use `ON DELETE CASCADE`;
+- partial unique indexes prevent duplicate active reminders and tracks;
+- legacy JSON columns are imported into normalised tables by migration `2`;
+- a backup is created before a legacy import.
+
+The schema is managed by a small versioned migration runner in
+`src/bus_bot/adapters/db/migrations.py`. It runs before the app connects and is idempotent.
+
+## Logging
+
+The app writes JSON logs to stdout and to a rotating file in `LOG_DIR`.
+Every record contains `timestamp`, `level`, `logger`, `event` and any action-specific
+fields such as `user_id`, `travel_date`, `duration_ms` or `error`.
+
+Sensitive values are masked before rendering:
+
+- `username`, `first_name`, `last_name`, `display_name`: first two characters, then `*`;
+- `user_id`, `chat_id`, `admin_chat_id`: last three digits;
+- invite codes: first two characters, then `*`;
+- tokens, passwords and sessions: `***`.
+
+The bot token is registered as a secret and is redacted from every log message and from
+the admin error notification.
+
+## Testing
+
+The test suite uses:
+
+- unit tests for value objects, formatters and the natural-language parser;
+- integration tests for use cases with a real temporary SQLite database;
+- repository and migration tests, including a synthetic legacy database;
+- route.by adapter tests against a local aiohttp server;
+- aiogram 3.34's built-in `aiogram.test` toolkit for handler flows: a real `Dispatcher`,
+  real filters and FSM, fake in-memory Telegram, no network and no bot token.
+
+CI runs `pytest` with coverage and fails under 85%.
+
+### Live Telegram smoke test
+
+`.github/workflows/live-smoke.yml` runs a real end-to-end registration flow against a
+dedicated test bot. It is manual or nightly and is skipped when secrets are absent.
+Configure these repository secrets:
+
+| Secret | Description |
+|---|---|
+| `TELEGRAM_TEST_BOT_TOKEN` | token of a disposable test bot |
+| `TELEGRAM_API_ID` | Telegram API id from my.telegram.org |
+| `TELEGRAM_API_HASH` | Telegram API hash |
+| `TELEGRAM_TEST_SESSION` | Telethon `StringSession` of a test user |
+
+Create the session once:
+
+```python
+from telethon.sync import TelegramClient
+from telethon.sessions import StringSession
+
+with TelegramClient(StringSession(), api_id, api_hash) as client:
+    print(client.session.save())
+```
+
+The test user must be able to message the test bot. The workflow seeds an invite code,
+starts the bot, sends `/start`, `/register` and the code, and asserts the confirmation.
+
+## CI and releases
+
+CI (`.github/workflows/ci.yml`) runs four jobs:
+
+1. `lint` — pre-commit with ruff, formatting and base hooks;
+2. `typecheck` — mypy in strict mode for `src`;
+3. `test` — pytest with coverage artifacts;
+4. `build` — Docker image; on `main` it is pushed to GHCR as
+   `sha-<full-sha>` and `main`.
+
+uv, pre-commit environments and Docker layers are cached with GitHub Actions caches.
+Dependabot groups all uv updates into one `chore:` pull request labelled `dependencies`;
+`CODEOWNERS` automatically requests review from `@maks-burlakof`.
+
+The `Release` workflow is manual. It:
+
+- runs only from `main`;
+- verifies that CI for the current commit is completed successfully;
+- finds the highest `vMAJOR.MINOR` tag, increments the minor part
+  (`v3.0 → v3.1`) and refuses to reuse an existing tag;
+- bumps `pyproject.toml`, creates a release commit and an annotated tag;
+- creates a GitHub Release with generated notes;
+- retags the CI image by digest as `vX.Y` and `latest` with `docker buildx imagetools`,
+  without rebuilding.
+
+The `release` environment can be protected with required reviewers in repository settings.
+
+## Transport API
+
+The adapter uses `https://route.by/api/search` and can fail over to
+`https://atlasbus.by`. Both domains currently return the same payload. The base URL and
+fallbacks are configurable through environment variables.
+
+## License
+
+GNU General Public License v3. See [COPYING](COPYING).

@@ -1,0 +1,407 @@
+from __future__ import annotations
+
+import calendar
+from datetime import date
+
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup
+from aiogram.utils.keyboard import InlineKeyboardBuilder, ReplyKeyboardBuilder
+
+from bus_bot.domain.cities import CITIES
+from bus_bot.domain.models import FavoriteRoute, NotifySubscription, Ride, TrackedRideView
+from bus_bot.drivers.telegram.callbacks import (
+    AdminCB,
+    CalendarCB,
+    CityCB,
+    ConfirmCB,
+    FavoriteCB,
+    MenuCB,
+    NotifyCB,
+    TimeCB,
+    TrackCB,
+)
+from bus_bot.drivers.telegram.formatters import (
+    WEEKDAYS_SHORT,
+    format_calendar_month,
+    format_date_short,
+    format_free_seats,
+)
+
+
+def main_reply_keyboard(is_admin: bool) -> ReplyKeyboardMarkup:
+    builder = ReplyKeyboardBuilder()
+    builder.button(text="🔎 Найти рейс")
+    builder.button(text="🔔 Напоминания")
+    builder.button(text="🚌 Мои маршрутки")
+    builder.button(text="⭐ Избранное")
+    builder.button(text="⚙️ Ещё")
+    if is_admin:
+        builder.button(text="🛠 Админ")
+    builder.adjust(2, 2, 1, 1)
+    return builder.as_markup(resize_keyboard=True)
+
+
+def main_menu_keyboard(is_admin: bool) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(text="🔎 Найти рейс", callback_data=MenuCB(action="search"))
+    builder.button(text="🔔 Напоминания", callback_data=MenuCB(action="notify"))
+    builder.button(text="🚌 Мои маршрутки", callback_data=MenuCB(action="track"))
+    builder.button(text="⭐ Избранное", callback_data=MenuCB(action="favorites"))
+    builder.button(text="⚙️ Ещё", callback_data=MenuCB(action="more"))
+    if is_admin:
+        builder.button(text="🛠 Админ", callback_data=MenuCB(action="admin"))
+    builder.adjust(2, 2, 1, 1)
+    return builder.as_markup()
+
+
+def calendar_keyboard(flow: str, year: int, month: int, today: date) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(
+            text=format_calendar_month(year, month),
+            callback_data=CalendarCB(flow=flow, action="months", year=year, month=month).pack(),
+        )
+    )
+    builder.row(
+        *[
+            InlineKeyboardButton(
+                text=day,
+                callback_data=CalendarCB(flow=flow, action="ignore", year=year, month=month).pack(),
+            )
+            for day in WEEKDAYS_SHORT
+        ]
+    )
+    for week in calendar.monthcalendar(year, month):
+        row: list[InlineKeyboardButton] = []
+        for day in week:
+            if day == 0 or date(year, month, day) < today:
+                row.append(
+                    InlineKeyboardButton(
+                        text=" ",
+                        callback_data=CalendarCB(
+                            flow=flow,
+                            action="ignore",
+                            year=year,
+                            month=month,
+                        ).pack(),
+                    )
+                )
+            else:
+                row.append(
+                    InlineKeyboardButton(
+                        text=str(day),
+                        callback_data=CalendarCB(
+                            flow=flow,
+                            action="day",
+                            year=year,
+                            month=month,
+                            day=day,
+                        ).pack(),
+                    )
+                )
+        builder.row(*row)
+    navigation: list[InlineKeyboardButton] = []
+    if (year, month) != (today.year, today.month):
+        navigation.append(
+            InlineKeyboardButton(
+                text="👈🏼",
+                callback_data=CalendarCB(flow=flow, action="prev", year=year, month=month).pack(),
+            )
+        )
+    navigation.append(
+        InlineKeyboardButton(
+            text="❌ Отмена",
+            callback_data=CalendarCB(flow=flow, action="cancel", year=year, month=month).pack(),
+        )
+    )
+    navigation.append(
+        InlineKeyboardButton(
+            text="👉🏼",
+            callback_data=CalendarCB(flow=flow, action="next", year=year, month=month).pack(),
+        )
+    )
+    builder.row(*navigation)
+    return builder.as_markup()
+
+
+def months_keyboard(flow: str, year: int) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    from bus_bot.drivers.telegram.formatters import MONTHS_CALENDAR
+
+    for index, pair in enumerate(zip(MONTHS_CALENDAR[0::2], MONTHS_CALENDAR[1::2], strict=True)):
+        builder.row(
+            InlineKeyboardButton(
+                text=pair[0],
+                callback_data=CalendarCB(
+                    flow=flow,
+                    action="month",
+                    year=year,
+                    month=2 * index + 1,
+                ).pack(),
+            ),
+            InlineKeyboardButton(
+                text=pair[1],
+                callback_data=CalendarCB(
+                    flow=flow,
+                    action="month",
+                    year=year,
+                    month=(index + 1) * 2,
+                ).pack(),
+            ),
+        )
+    builder.row(
+        InlineKeyboardButton(
+            text="❌ Отмена",
+            callback_data=CalendarCB(flow=flow, action="cancel", year=year, month=1).pack(),
+        )
+    )
+    return builder.as_markup()
+
+
+def cities_keyboard(
+    flow: str,
+    travel_date: date,
+    city_from_id: str | None,
+    city_to_id: str | None,
+) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    date_text = travel_date.isoformat()
+    builder.row(
+        InlineKeyboardButton(
+            text="Отправление:",
+            callback_data=CityCB(
+                flow=flow,
+                action="ignore",
+                date=date_text,
+            ).pack(),
+        ),
+        InlineKeyboardButton(
+            text="Прибытие:",
+            callback_data=CityCB(
+                flow=flow,
+                action="ignore",
+                date=date_text,
+            ).pack(),
+        ),
+    )
+    for city in CITIES:
+        from_selected = city.external_id == city_from_id
+        to_selected = city.external_id == city_to_id
+        from_action = "set" if not from_selected and not to_selected else "ignore"
+        to_action = "set" if not to_selected and not from_selected else "ignore"
+        builder.row(
+            InlineKeyboardButton(
+                text=city.name + " 👈" if from_selected else city.name,
+                callback_data=CityCB(
+                    flow=flow,
+                    action=from_action,
+                    date=date_text,
+                    from_id=city_from_id or "-",
+                    to_id=city_to_id or "-",
+                    city_id=city.external_id,
+                    side="from",
+                ).pack(),
+            ),
+            InlineKeyboardButton(
+                text="👉 " + city.name if to_selected else city.name,
+                callback_data=CityCB(
+                    flow=flow,
+                    action=to_action,
+                    date=date_text,
+                    from_id=city_from_id or "-",
+                    to_id=city_to_id or "-",
+                    city_id=city.external_id,
+                    side="to",
+                ).pack(),
+            ),
+        )
+    if city_from_id and city_to_id:
+        builder.row(
+            InlineKeyboardButton(
+                text="✅ Готово!",
+                callback_data=CityCB(
+                    flow=flow,
+                    action="submit",
+                    date=date_text,
+                    from_id=city_from_id,
+                    to_id=city_to_id,
+                ).pack(),
+            )
+        )
+    builder.row(
+        InlineKeyboardButton(
+            text="❌",
+            callback_data=CityCB(flow=flow, action="cancel", date=date_text).pack(),
+        )
+    )
+    return builder.as_markup()
+
+
+def departure_time_keyboard(
+    flow: str, travel_date: date, city_from: str, city_to: str, rides: list[Ride]
+) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    date_text = travel_date.isoformat()
+    for ride in rides:
+        departure = ride.departure_time.strftime("%H:%M")
+        builder.row(
+            InlineKeyboardButton(
+                text=f"{departure} ({format_free_seats(ride.free_seats)})",
+                callback_data=TimeCB(
+                    flow=flow,
+                    date=date_text,
+                    from_id=city_from,
+                    to_id=city_to,
+                    time=ride.departure_time.strftime("%H%M"),
+                    free_seats=ride.free_seats,
+                ).pack(),
+            )
+        )
+    builder.row(InlineKeyboardButton(text="❌", callback_data=MenuCB(action="cancel").pack()))
+    return builder.as_markup()
+
+
+def notify_keyboard(subscriptions: list[NotifySubscription]) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    for subscription in subscriptions:
+        builder.row(
+            InlineKeyboardButton(
+                text=f"🔄 {format_date_short(subscription.travel_date)}",
+                callback_data=NotifyCB(action="check", subscription_id=subscription.id).pack(),
+            ),
+            InlineKeyboardButton(
+                text="❌",
+                callback_data=NotifyCB(action="delete", subscription_id=subscription.id).pack(),
+            ),
+        )
+    builder.row(
+        InlineKeyboardButton(
+            text="➕ Добавить",
+            callback_data=NotifyCB(action="add").pack(),
+        )
+    )
+    builder.row(
+        InlineKeyboardButton(
+            text="← Назад",
+            callback_data=MenuCB(action="menu").pack(),
+        )
+    )
+    return builder.as_markup()
+
+
+def track_keyboard(views: list[TrackedRideView]) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    for view in views:
+        builder.row(
+            InlineKeyboardButton(
+                text=f"🔄 {format_date_short(view.ride.travel_date)}",
+                callback_data=TrackCB(action="check", track_id=view.ride.id).pack(),
+            ),
+            InlineKeyboardButton(
+                text="❌",
+                callback_data=TrackCB(action="delete", track_id=view.ride.id).pack(),
+            ),
+        )
+    builder.row(
+        InlineKeyboardButton(
+            text="➕ Добавить",
+            callback_data=TrackCB(action="add").pack(),
+        )
+    )
+    builder.row(
+        InlineKeyboardButton(
+            text="← Назад",
+            callback_data=MenuCB(action="menu").pack(),
+        )
+    )
+    return builder.as_markup()
+
+
+def favorites_keyboard(favorites: list[FavoriteRoute]) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    for favorite in favorites:
+        builder.row(
+            InlineKeyboardButton(
+                text=f"{favorite.city_from} → {favorite.city_to}",
+                callback_data=FavoriteCB(action="search", favorite_id=favorite.id).pack(),
+            ),
+            InlineKeyboardButton(
+                text="❌",
+                callback_data=FavoriteCB(action="delete", favorite_id=favorite.id).pack(),
+            ),
+        )
+    builder.row(
+        InlineKeyboardButton(
+            text="← Назад",
+            callback_data=MenuCB(action="menu").pack(),
+        )
+    )
+    return builder.as_markup()
+
+
+def more_keyboard(is_admin: bool) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(text="📂 О проекте", callback_data=MenuCB(action="description"))
+    builder.button(text="❓ FAQ", callback_data=MenuCB(action="faq"))
+    builder.button(text="📡 Обратная связь", callback_data=MenuCB(action="feedback"))
+    if is_admin:
+        builder.button(text="🛠 Админ", callback_data=MenuCB(action="admin"))
+    builder.button(text="← Назад", callback_data=MenuCB(action="menu"))
+    builder.adjust(2, 2, 1)
+    return builder.as_markup()
+
+
+def admin_keyboard() -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(text="👥 Пользователи", callback_data=AdminCB(action="users"))
+    builder.button(text="🚫 Забанить", callback_data=AdminCB(action="ban"))
+    builder.button(text="🔐 Коды", callback_data=AdminCB(action="invites"))
+    builder.button(text="🔐 Создать коды", callback_data=AdminCB(action="invites_create"))
+    builder.button(text="🗄 База данных", callback_data=AdminCB(action="db"))
+    builder.button(text="📃 Логи", callback_data=AdminCB(action="logs"))
+    builder.button(text="⚙️ Система", callback_data=AdminCB(action="system"))
+    builder.button(text="🔔 Объявление", callback_data=AdminCB(action="announcement"))
+    builder.button(text="🧪 Тест", callback_data=AdminCB(action="test"))
+    builder.button(text="⛔️ Выключить", callback_data=AdminCB(action="exit"))
+    builder.button(text="← Назад", callback_data=MenuCB(action="menu"))
+    builder.adjust(2, 2, 2, 2, 1, 1)
+    return builder.as_markup()
+
+
+def system_keyboard() -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(text="🔄", callback_data=AdminCB(action="system_refresh"))
+    builder.button(text="← Назад", callback_data=MenuCB(action="menu"))
+    builder.adjust(2)
+    return builder.as_markup()
+
+
+def confirm_keyboard(flow: str, yes_text: str, no_text: str) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(text=yes_text, callback_data=ConfirmCB(flow=flow, action="yes"))
+    builder.button(text=no_text, callback_data=ConfirmCB(flow=flow, action="no"))
+    builder.adjust(2)
+    return builder.as_markup()
+
+
+def buy_ticket_keyboard(url: str) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(text="💳 Заказать на сайте", url=url)
+    return builder.as_markup()
+
+
+def search_results_keyboard(url: str, city_from_id: str, city_to_id: str) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(text="💳 Заказать на сайте", url=url)
+    builder.button(
+        text="⭐ В избранное",
+        callback_data=FavoriteCB(action="add", from_id=city_from_id, to_id=city_to_id),
+    )
+    builder.button(text="← Назад", callback_data=MenuCB(action="menu"))
+    builder.adjust(1, 1, 1)
+    return builder.as_markup()
+
+
+def buy_ticket_reminder_keyboard(url: str) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(text="💳 Бронировать", url=url)
+    return builder.as_markup()

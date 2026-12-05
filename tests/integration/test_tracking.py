@@ -1,0 +1,230 @@
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import time, timedelta
+
+from bus_bot.adapters.db.sqlite import SqliteDatabase
+from bus_bot.domain.constants import MAX_TRACKED_RIDES
+from bus_bot.domain.models import TelegramProfile, TrackStatus, UserRole
+from bus_bot.use_cases.tracking import (
+    AddTrackedRideUseCase,
+    AddTrackResult,
+    CheckTrackedRideUseCase,
+    CheckTrackResult,
+    ListTrackedRidesUseCase,
+    MarkTrackFoundUseCase,
+    PrepareTrackResult,
+    PrepareTrackSelectionUseCase,
+    RemoveTrackedRideUseCase,
+    TrackRidesJobUseCase,
+)
+from bus_bot.use_cases.tracking import (
+    TestTrackUseCase as RunTestTrackUseCase,
+)
+from tests.fakes import FakeRideProvider, FixedClock, make_profile
+
+
+async def test_prepare_track_limit(
+    db: SqliteDatabase,
+    clock: FixedClock,
+    user: TelegramProfile,
+) -> None:
+    for offset in range(MAX_TRACKED_RIDES):
+        await db.tracks.create(
+            user.user_id,
+            clock.today() + timedelta(days=offset + 1),
+            "Витебск",
+            "Минск",
+            time(4, 30),
+            clock.now(),
+        )
+    outcome = await PrepareTrackSelectionUseCase(db, clock)(user.user_id)
+    assert outcome.result is PrepareTrackResult.LIMIT_EXCEEDED
+
+
+async def test_add_track_flow(
+    db: SqliteDatabase,
+    clock: FixedClock,
+    user: TelegramProfile,
+) -> None:
+    use_case = AddTrackedRideUseCase(db, clock)
+    travel_date = clock.today() + timedelta(days=5)
+    seats = await use_case(user.user_id, travel_date, "Витебск", "Минск", time(4, 30), 2)
+    assert seats.result is AddTrackResult.SEATS_AVAILABLE
+    added = await use_case(user.user_id, travel_date, "Витебск", "Минск", time(4, 30), 0)
+    assert added.result is AddTrackResult.ADDED
+    assert added.track is not None
+    duplicate = await use_case(user.user_id, travel_date, "Витебск", "Минск", time(4, 30), 0)
+    assert duplicate.result is AddTrackResult.ALREADY_TRACKED
+
+
+async def test_add_track_replaces_inactive_duplicate(
+    db: SqliteDatabase,
+    clock: FixedClock,
+    user: TelegramProfile,
+) -> None:
+    travel_date = clock.today() + timedelta(days=5)
+    old = await db.tracks.create(
+        user.user_id,
+        travel_date,
+        "Витебск",
+        "Минск",
+        time(4, 30),
+        clock.now(),
+    )
+    await db.tracks.update_status(old.id, TrackStatus.EXPIRED, clock.now())
+    outcome = await AddTrackedRideUseCase(db, clock)(
+        user.user_id,
+        travel_date,
+        "Витебск",
+        "Минск",
+        time(4, 30),
+        0,
+    )
+    assert outcome.result is AddTrackResult.ADDED
+    assert await db.tracks.get(old.id) is None
+
+
+async def test_remove_track(
+    db: SqliteDatabase,
+    clock: FixedClock,
+    user: TelegramProfile,
+) -> None:
+    track = await db.tracks.create(
+        user.user_id,
+        clock.today() + timedelta(days=5),
+        "Витебск",
+        "Минск",
+        time(4, 30),
+        clock.now(),
+    )
+    outcome = await RemoveTrackedRideUseCase(db, clock)(track.id, user.user_id)
+    assert outcome.result == "removed"
+    updated = await db.tracks.get(track.id)
+    assert updated is not None and updated.status is TrackStatus.CANCELLED
+    missing = await RemoveTrackedRideUseCase(db, clock)(track.id, user.user_id)
+    assert missing.result == "not_found"
+
+
+async def test_list_tracks_same_count(
+    db: SqliteDatabase,
+    clock: FixedClock,
+    user: TelegramProfile,
+) -> None:
+    other = await db.users.create(
+        make_profile(user_id=2002, username="other"),
+        role=UserRole.USER,
+        timezone="Europe/Minsk",
+        now=clock.now(),
+    )
+    travel_date = clock.today() + timedelta(days=5)
+    for profile in (user, other):
+        await db.tracks.create(
+            profile.user_id,
+            travel_date,
+            "Витебск",
+            "Минск",
+            time(4, 30),
+            clock.now(),
+        )
+    views = await ListTrackedRidesUseCase(db)(user.user_id)
+    assert len(views) == 1
+    assert views[0].same_count == 1
+
+
+async def test_check_track(
+    db: SqliteDatabase,
+    clock: FixedClock,
+    user: TelegramProfile,
+    provider: FakeRideProvider,
+) -> None:
+    track = await db.tracks.create(
+        user.user_id,
+        clock.today() + timedelta(days=5),
+        "Витебск",
+        "Минск",
+        time(4, 30),
+        clock.now(),
+    )
+    use_case = CheckTrackedRideUseCase(db, provider)
+    no_seats = await use_case(track.id, user.user_id)
+    assert no_seats.result is CheckTrackResult.NO_SEATS
+
+    provider.rides[0] = replace(provider.rides[0], free_seats=2)
+    found = await use_case(track.id, user.user_id)
+    assert found.result is CheckTrackResult.SEATS_FOUND
+    assert found.free_seats == 2
+
+
+async def test_track_job_found_and_expired(
+    db: SqliteDatabase,
+    clock: FixedClock,
+    user: TelegramProfile,
+    provider: FakeRideProvider,
+) -> None:
+    provider.rides[0] = replace(provider.rides[0], free_seats=2)
+    active = await db.tracks.create(
+        user.user_id,
+        clock.today() + timedelta(days=1),
+        "Витебск",
+        "Минск",
+        time(4, 30),
+        clock.now(),
+    )
+    expired = await db.tracks.create(
+        user.user_id,
+        clock.today() - timedelta(days=1),
+        "Витебск",
+        "Минск",
+        time(5, 30),
+        clock.now(),
+    )
+    outcome = await TrackRidesJobUseCase(db, clock, provider)()
+    assert len(outcome.notifications) == 1
+    assert outcome.expired == 1
+    assert outcome.notifications[0].track.id == active.id
+    expired_track = await db.tracks.get(expired.id)
+    assert expired_track is not None and expired_track.status is TrackStatus.EXPIRED
+
+    await MarkTrackFoundUseCase(db, clock)(
+        active.id,
+        outcome.notifications[0].free_seats,
+        outcome.notifications[0].price,
+    )
+    found = await db.tracks.get(active.id)
+    assert found is not None and found.status is TrackStatus.FOUND
+
+
+async def test_track_job_skips_far_dates(
+    db: SqliteDatabase,
+    clock: FixedClock,
+    user: TelegramProfile,
+    provider: FakeRideProvider,
+) -> None:
+    await db.tracks.create(
+        user.user_id,
+        clock.today() + timedelta(days=10),
+        "Витебск",
+        "Минск",
+        time(4, 30),
+        clock.now(),
+    )
+    use_case = TrackRidesJobUseCase(db, clock, provider)
+    for _ in range(8):
+        await use_case()
+    assert provider.searches == []
+    await use_case()
+    assert len(provider.searches) == 1
+
+
+async def test_test_track(
+    db: SqliteDatabase,
+    clock: FixedClock,
+    user: TelegramProfile,
+    provider: FakeRideProvider,
+) -> None:
+    provider.rides[1] = replace(provider.rides[1], free_seats=2)
+    outcome = await RunTestTrackUseCase(db, clock, provider)(user.user_id)
+    assert outcome is not None
+    assert outcome.track.status is TrackStatus.ACTIVE
+    assert outcome.ride.free_seats == 2

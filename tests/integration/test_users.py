@@ -1,0 +1,121 @@
+from __future__ import annotations
+
+from bus_bot.adapters.db.sqlite import SqliteDatabase
+from bus_bot.domain.models import UserRole
+from bus_bot.use_cases.invites import RegisterResult, RegisterUserUseCase
+from bus_bot.use_cases.users import (
+    BanUserUseCase,
+    GetStatisticsUseCase,
+    GetUserOverviewUseCase,
+    StartResult,
+    StartUserUseCase,
+)
+from tests.fakes import FixedClock, make_profile
+
+
+async def test_start_creates_and_updates_user(db: SqliteDatabase, clock: FixedClock) -> None:
+    use_case = StartUserUseCase(
+        db,
+        clock,
+        admin_chat_id=999999,
+        default_timezone="Europe/Minsk",
+    )
+    profile = make_profile()
+    first = await use_case(profile)
+    assert first.result is StartResult.NEW
+    assert first.user.username == "tester"
+    assert first.user.is_active
+    assert first.user.role is UserRole.USER
+
+    second = await use_case(make_profile(username="updated"))
+    assert second.result is StartResult.EXISTING
+    assert second.user.username == "updated"
+    assert second.user.last_seen_at is not None
+
+
+async def test_start_assigns_admin_role(db: SqliteDatabase, clock: FixedClock) -> None:
+    profile = make_profile(user_id=999999, chat_id=999999)
+    use_case = StartUserUseCase(
+        db,
+        clock,
+        admin_chat_id=999999,
+        default_timezone="Europe/Minsk",
+    )
+    outcome = await use_case(profile)
+    assert outcome.user.role is UserRole.ADMIN
+
+
+async def test_register_user(db: SqliteDatabase, clock: FixedClock) -> None:
+    await db.invites.create_many(["CODE1234"], created_by=None, now=clock.now())
+    use_case = RegisterUserUseCase(
+        db,
+        clock,
+        admin_chat_id=999999,
+        default_timezone="Europe/Minsk",
+    )
+    outcome = await use_case(make_profile(), "CODE1234")
+    assert outcome.result is RegisterResult.REGISTERED
+    assert outcome.created
+    assert outcome.user is not None and outcome.user.is_active
+    invite = await db.invites.get("CODE1234")
+    assert invite is not None and invite.used_by == 1001 and invite.used_at is not None
+
+    again = await use_case(make_profile(), "CODE1234")
+    assert again.result is RegisterResult.ALREADY_REGISTERED
+
+
+async def test_register_invalid_code(db: SqliteDatabase, clock: FixedClock) -> None:
+    use_case = RegisterUserUseCase(
+        db,
+        clock,
+        admin_chat_id=999999,
+        default_timezone="Europe/Minsk",
+    )
+    outcome = await use_case(make_profile(), "UNKNOWN")
+    assert outcome.result is RegisterResult.INVALID_CODE
+    assert outcome.user is None
+
+
+async def test_register_reactivates_existing_user(db: SqliteDatabase, clock: FixedClock) -> None:
+    profile = make_profile()
+    await db.users.create(
+        profile,
+        role=UserRole.USER,
+        timezone="Europe/Minsk",
+        now=clock.now(),
+    )
+    await db.users.set_active(profile.user_id, False, clock.now())
+    await db.invites.create_many(["CODE1234"], created_by=None, now=clock.now())
+    use_case = RegisterUserUseCase(
+        db,
+        clock,
+        admin_chat_id=999999,
+        default_timezone="Europe/Minsk",
+    )
+    outcome = await use_case(profile, "CODE1234")
+    assert outcome.result is RegisterResult.REGISTERED
+    assert not outcome.created
+    assert outcome.user is not None and outcome.user.is_active
+
+
+async def test_ban_and_statistics(db: SqliteDatabase, clock: FixedClock) -> None:
+    profile = make_profile()
+    await db.users.create(
+        profile,
+        role=UserRole.USER,
+        timezone="Europe/Minsk",
+        now=clock.now(),
+    )
+    ban = BanUserUseCase(db, clock)
+    banned = await ban(profile.user_id)
+    assert banned is not None and not banned.is_active
+
+    statistics = await GetStatisticsUseCase(db)()
+    assert statistics.users == 1
+    assert statistics.notify_dates == 0
+    assert statistics.tracked_rides == 0
+
+    overview = await GetUserOverviewUseCase(db)(profile.user_id)
+    assert overview.notify_dates == 0
+    assert overview.tracked_rides == 0
+    assert overview.favorites == 0

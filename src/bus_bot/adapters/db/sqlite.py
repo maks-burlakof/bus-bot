@@ -1,0 +1,1050 @@
+import asyncio
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from datetime import UTC, date, datetime, time
+from pathlib import Path
+from typing import Any
+
+import aiosqlite
+
+from bus_bot.domain.models import (
+    Announcement,
+    FavoriteRoute,
+    FeedbackMessage,
+    FeedbackStatus,
+    InviteCode,
+    NotifyStatus,
+    NotifySubscription,
+    SearchHistoryEntry,
+    SystemState,
+    SystemStateKey,
+    TelegramProfile,
+    TrackedRide,
+    TrackStatus,
+    User,
+    UserRole,
+)
+
+_USER_COLUMNS = (
+    "user_id, chat_id, username, first_name, last_name, language_code, "
+    "is_active, role, timezone, created_at, updated_at, last_seen_at"
+)
+_NOTIFY_COLUMNS = "id, user_id, travel_date, status, created_at, notified_at"
+_TRACK_COLUMNS = (
+    "id, user_id, travel_date, city_from, city_to, departure_time, status, "
+    "checks_count, last_checked_at, last_free_seats, last_price, created_at, updated_at, found_at"
+)
+_SEARCH_COLUMNS = "id, user_id, travel_date, city_from, city_to, use_count, created_at, last_used_at"
+_FAVORITE_COLUMNS = "id, user_id, city_from, city_to, label, created_at"
+_INVITE_COLUMNS = "code, created_at, created_by, used_by, used_at, revoked_at"
+
+
+def _iso(value: datetime) -> str:
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _dt(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def _date(value: str) -> date:
+    return date.fromisoformat(value)
+
+
+def _time(value: str) -> time:
+    return time.fromisoformat(value)
+
+
+def _bool(value: int) -> bool:
+    return bool(value)
+
+
+class SqliteDatabase:
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._conn: aiosqlite.Connection | None = None
+        self._write_lock = asyncio.Lock()
+        self._in_transaction: ContextVar[bool] = ContextVar("sqlite_in_transaction", default=False)
+        self._users = SqliteUserRepository(self)
+        self._invites = SqliteInviteCodeRepository(self)
+        self._notifications = SqliteNotifyRepository(self)
+        self._tracks = SqliteTrackRepository(self)
+        self._search_history = SqliteSearchHistoryRepository(self)
+        self._favorites = SqliteFavoriteRepository(self)
+        self._system = SqliteSystemStateRepository(self)
+        self._feedback = SqliteFeedbackRepository(self)
+        self._announcements = SqliteAnnouncementRepository(self)
+
+    @property
+    def users(self) -> SqliteUserRepository:
+        return self._users
+
+    @property
+    def invites(self) -> SqliteInviteCodeRepository:
+        return self._invites
+
+    @property
+    def notifications(self) -> SqliteNotifyRepository:
+        return self._notifications
+
+    @property
+    def tracks(self) -> SqliteTrackRepository:
+        return self._tracks
+
+    @property
+    def search_history(self) -> SqliteSearchHistoryRepository:
+        return self._search_history
+
+    @property
+    def favorites(self) -> SqliteFavoriteRepository:
+        return self._favorites
+
+    @property
+    def system(self) -> SqliteSystemStateRepository:
+        return self._system
+
+    @property
+    def feedback(self) -> SqliteFeedbackRepository:
+        return self._feedback
+
+    @property
+    def announcements(self) -> SqliteAnnouncementRepository:
+        return self._announcements
+
+    async def connect(self) -> None:
+        if self._conn is not None:
+            return
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = await aiosqlite.connect(self._path, isolation_level=None)
+        self._conn.row_factory = aiosqlite.Row
+        await self._conn.execute("PRAGMA foreign_keys = ON")
+        await self._conn.execute("PRAGMA journal_mode = WAL")
+        await self._conn.execute("PRAGMA synchronous = NORMAL")
+        await self._conn.execute("PRAGMA busy_timeout = 5000")
+        await self._conn.commit()
+
+    async def close(self) -> None:
+        if self._conn is not None:
+            await self._conn.close()
+            self._conn = None
+
+    def _require_conn(self) -> aiosqlite.Connection:
+        if self._conn is None:
+            raise ConnectionError("SQLite connection is not open")
+        return self._conn
+
+    async def execute(self, sql: str, params: Sequence[Any] = ()) -> None:
+        conn = self._require_conn()
+        if self._in_transaction.get():
+            await conn.execute(sql, params)
+            return
+        async with self._write_lock:
+            await conn.execute(sql, params)
+            await conn.commit()
+
+    async def execute_rowcount(self, sql: str, params: Sequence[Any] = ()) -> int:
+        conn = self._require_conn()
+        if self._in_transaction.get():
+            cursor = await conn.execute(sql, params)
+            return int(cursor.rowcount)
+        async with self._write_lock:
+            cursor = await conn.execute(sql, params)
+            await conn.commit()
+            return int(cursor.rowcount)
+
+    async def insert(self, sql: str, params: Sequence[Any] = ()) -> int:
+        conn = self._require_conn()
+        if self._in_transaction.get():
+            cursor = await conn.execute(sql, params)
+            return int(cursor.lastrowid or 0)
+        async with self._write_lock:
+            cursor = await conn.execute(sql, params)
+            await conn.commit()
+            return int(cursor.lastrowid or 0)
+
+    async def executemany(self, sql: str, params: Sequence[Sequence[Any]]) -> None:
+        conn = self._require_conn()
+        if self._in_transaction.get():
+            await conn.executemany(sql, params)
+            return
+        async with self._write_lock:
+            await conn.executemany(sql, params)
+            await conn.commit()
+
+    async def fetch_one(self, sql: str, params: Sequence[Any] = ()) -> aiosqlite.Row | None:
+        conn = self._require_conn()
+        cursor = await conn.execute(sql, params)
+        try:
+            return await cursor.fetchone()
+        finally:
+            await cursor.close()
+
+    async def fetch_all(self, sql: str, params: Sequence[Any] = ()) -> list[aiosqlite.Row]:
+        conn = self._require_conn()
+        cursor = await conn.execute(sql, params)
+        try:
+            return list(await cursor.fetchall())
+        finally:
+            await cursor.close()
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[None]:
+        if self._in_transaction.get():
+            raise RuntimeError("Nested transactions are not supported")
+        conn = self._require_conn()
+        token = self._in_transaction.set(True)
+        try:
+            async with self._write_lock:
+                await conn.execute("BEGIN IMMEDIATE")
+                try:
+                    yield
+                except BaseException:
+                    await conn.rollback()
+                    raise
+                else:
+                    await conn.commit()
+        finally:
+            self._in_transaction.reset(token)
+
+
+def _user_from_row(row: aiosqlite.Row) -> User:
+    return User(
+        user_id=int(row["user_id"]),
+        chat_id=int(row["chat_id"]),
+        username=row["username"],
+        first_name=row["first_name"],
+        last_name=row["last_name"],
+        language_code=row["language_code"],
+        is_active=_bool(int(row["is_active"])),
+        role=UserRole(row["role"]),
+        timezone=str(row["timezone"]),
+        created_at=_dt(row["created_at"]),
+        updated_at=_dt(row["updated_at"]),
+        last_seen_at=_dt(row["last_seen_at"]) if row["last_seen_at"] else None,
+    )
+
+
+def _user_from_prefixed(row: aiosqlite.Row, prefix: str) -> User:
+    return User(
+        user_id=int(row[f"{prefix}user_id"]),
+        chat_id=int(row[f"{prefix}chat_id"]),
+        username=row[f"{prefix}username"],
+        first_name=row[f"{prefix}first_name"],
+        last_name=row[f"{prefix}last_name"],
+        language_code=row[f"{prefix}language_code"],
+        is_active=_bool(int(row[f"{prefix}is_active"])),
+        role=UserRole(row[f"{prefix}role"]),
+        timezone=str(row[f"{prefix}timezone"]),
+        created_at=_dt(row[f"{prefix}created_at"]),
+        updated_at=_dt(row[f"{prefix}updated_at"]),
+        last_seen_at=_dt(row[f"{prefix}last_seen_at"]) if row[f"{prefix}last_seen_at"] else None,
+    )
+
+
+def _notify_from_row(row: aiosqlite.Row) -> NotifySubscription:
+    return NotifySubscription(
+        id=int(row["id"]),
+        user_id=int(row["user_id"]),
+        travel_date=_date(row["travel_date"]),
+        status=NotifyStatus(row["status"]),
+        created_at=_dt(row["created_at"]),
+        notified_at=_dt(row["notified_at"]) if row["notified_at"] else None,
+    )
+
+
+def _notify_from_prefixed(row: aiosqlite.Row, prefix: str) -> NotifySubscription:
+    return NotifySubscription(
+        id=int(row[f"{prefix}id"]),
+        user_id=int(row[f"{prefix}user_id"]),
+        travel_date=_date(row[f"{prefix}travel_date"]),
+        status=NotifyStatus(row[f"{prefix}status"]),
+        created_at=_dt(row[f"{prefix}created_at"]),
+        notified_at=_dt(row[f"{prefix}notified_at"]) if row[f"{prefix}notified_at"] else None,
+    )
+
+
+def _track_from_row(row: aiosqlite.Row) -> TrackedRide:
+    return TrackedRide(
+        id=int(row["id"]),
+        user_id=int(row["user_id"]),
+        travel_date=_date(row["travel_date"]),
+        city_from=str(row["city_from"]),
+        city_to=str(row["city_to"]),
+        departure_time=_time(row["departure_time"]),
+        status=TrackStatus(row["status"]),
+        checks_count=int(row["checks_count"]),
+        last_checked_at=_dt(row["last_checked_at"]) if row["last_checked_at"] else None,
+        last_free_seats=int(row["last_free_seats"]) if row["last_free_seats"] is not None else None,
+        last_price=int(row["last_price"]) if row["last_price"] is not None else None,
+        created_at=_dt(row["created_at"]),
+        updated_at=_dt(row["updated_at"]),
+        found_at=_dt(row["found_at"]) if row["found_at"] else None,
+    )
+
+
+def _track_from_prefixed(row: aiosqlite.Row, prefix: str) -> TrackedRide:
+    return TrackedRide(
+        id=int(row[f"{prefix}id"]),
+        user_id=int(row[f"{prefix}user_id"]),
+        travel_date=_date(row[f"{prefix}travel_date"]),
+        city_from=str(row[f"{prefix}city_from"]),
+        city_to=str(row[f"{prefix}city_to"]),
+        departure_time=_time(row[f"{prefix}departure_time"]),
+        status=TrackStatus(row[f"{prefix}status"]),
+        checks_count=int(row[f"{prefix}checks_count"]),
+        last_checked_at=_dt(row[f"{prefix}last_checked_at"]) if row[f"{prefix}last_checked_at"] else None,
+        last_free_seats=(int(row[f"{prefix}last_free_seats"]) if row[f"{prefix}last_free_seats"] is not None else None),
+        last_price=int(row[f"{prefix}last_price"]) if row[f"{prefix}last_price"] is not None else None,
+        created_at=_dt(row[f"{prefix}created_at"]),
+        updated_at=_dt(row[f"{prefix}updated_at"]),
+        found_at=_dt(row[f"{prefix}found_at"]) if row[f"{prefix}found_at"] else None,
+    )
+
+
+def _search_from_row(row: aiosqlite.Row) -> SearchHistoryEntry:
+    return SearchHistoryEntry(
+        id=int(row["id"]),
+        user_id=int(row["user_id"]),
+        travel_date=_date(row["travel_date"]),
+        city_from=str(row["city_from"]),
+        city_to=str(row["city_to"]),
+        use_count=int(row["use_count"]),
+        created_at=_dt(row["created_at"]),
+        last_used_at=_dt(row["last_used_at"]),
+    )
+
+
+def _favorite_from_row(row: aiosqlite.Row) -> FavoriteRoute:
+    return FavoriteRoute(
+        id=int(row["id"]),
+        user_id=int(row["user_id"]),
+        city_from=str(row["city_from"]),
+        city_to=str(row["city_to"]),
+        label=row["label"],
+        created_at=_dt(row["created_at"]),
+    )
+
+
+def _invite_from_row(row: aiosqlite.Row) -> InviteCode:
+    return InviteCode(
+        code=str(row["code"]),
+        created_at=_dt(row["created_at"]),
+        created_by=int(row["created_by"]) if row["created_by"] is not None else None,
+        used_by=int(row["used_by"]) if row["used_by"] is not None else None,
+        used_at=_dt(row["used_at"]) if row["used_at"] else None,
+        revoked_at=_dt(row["revoked_at"]) if row["revoked_at"] else None,
+    )
+
+
+class SqliteUserRepository:
+    def __init__(self, db: SqliteDatabase) -> None:
+        self._db = db
+
+    async def get(self, user_id: int) -> User | None:
+        row = await self._db.fetch_one(f"SELECT {_USER_COLUMNS} FROM users WHERE user_id = ?", (user_id,))
+        return _user_from_row(row) if row else None
+
+    async def get_by_chat_id(self, chat_id: int) -> User | None:
+        row = await self._db.fetch_one(
+            f"SELECT {_USER_COLUMNS} FROM users WHERE chat_id = ? ORDER BY updated_at DESC LIMIT 1",
+            (chat_id,),
+        )
+        return _user_from_row(row) if row else None
+
+    async def list_all(self) -> list[User]:
+        rows = await self._db.fetch_all(f"SELECT {_USER_COLUMNS} FROM users ORDER BY user_id")
+        return [_user_from_row(row) for row in rows]
+
+    async def list_active(self) -> list[User]:
+        rows = await self._db.fetch_all(f"SELECT {_USER_COLUMNS} FROM users WHERE is_active = 1 ORDER BY user_id")
+        return [_user_from_row(row) for row in rows]
+
+    async def create(
+        self,
+        profile: TelegramProfile,
+        *,
+        role: UserRole,
+        timezone: str,
+        now: datetime,
+    ) -> User:
+        stamp = _iso(now)
+        await self._db.execute(
+            "INSERT INTO users (user_id, chat_id, username, first_name, last_name, language_code, "
+            "is_active, role, timezone, created_at, updated_at, last_seen_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?) ON CONFLICT(user_id) DO NOTHING",
+            (
+                profile.user_id,
+                profile.chat_id,
+                profile.username,
+                profile.first_name,
+                profile.last_name,
+                profile.language_code,
+                role.value,
+                timezone,
+                stamp,
+                stamp,
+                stamp,
+            ),
+        )
+        user = await self.get(profile.user_id)
+        if user is None:
+            raise RuntimeError("Failed to create user")
+        return user
+
+    async def update_profile(self, profile: TelegramProfile, now: datetime) -> User | None:
+        await self._db.execute(
+            "UPDATE users SET chat_id = ?, username = ?, first_name = ?, last_name = ?, "
+            "language_code = ?, updated_at = ? WHERE user_id = ?",
+            (
+                profile.chat_id,
+                profile.username,
+                profile.first_name,
+                profile.last_name,
+                profile.language_code,
+                _iso(now),
+                profile.user_id,
+            ),
+        )
+        return await self.get(profile.user_id)
+
+    async def touch(self, user_id: int, now: datetime) -> None:
+        stamp = _iso(now)
+        await self._db.execute(
+            "UPDATE users SET last_seen_at = ?, updated_at = ? WHERE user_id = ?",
+            (stamp, stamp, user_id),
+        )
+
+    async def set_active(self, user_id: int, active: bool, now: datetime) -> User | None:
+        await self._db.execute(
+            "UPDATE users SET is_active = ?, updated_at = ? WHERE user_id = ?",
+            (1 if active else 0, _iso(now), user_id),
+        )
+        return await self.get(user_id)
+
+    async def count(self) -> int:
+        row = await self._db.fetch_one("SELECT COUNT(*) AS count FROM users")
+        return int(row["count"]) if row else 0
+
+
+class SqliteInviteCodeRepository:
+    def __init__(self, db: SqliteDatabase) -> None:
+        self._db = db
+
+    async def get(self, code: str) -> InviteCode | None:
+        row = await self._db.fetch_one(
+            f"SELECT {_INVITE_COLUMNS} FROM invite_codes WHERE code = ?",
+            (code,),
+        )
+        return _invite_from_row(row) if row else None
+
+    async def list_available(self) -> list[InviteCode]:
+        rows = await self._db.fetch_all(
+            f"SELECT {_INVITE_COLUMNS} FROM invite_codes "
+            "WHERE used_at IS NULL AND revoked_at IS NULL ORDER BY created_at"
+        )
+        return [_invite_from_row(row) for row in rows]
+
+    async def create_many(
+        self,
+        codes: list[str],
+        *,
+        created_by: int | None,
+        now: datetime,
+    ) -> None:
+        stamp = _iso(now)
+        await self._db.executemany(
+            "INSERT OR IGNORE INTO invite_codes (code, created_at, created_by) VALUES (?, ?, ?)",
+            [(code, stamp, created_by) for code in codes],
+        )
+
+    async def mark_used(self, code: str, user_id: int, now: datetime) -> bool:
+        count = await self._db.execute_rowcount(
+            "UPDATE invite_codes SET used_by = ?, used_at = ? "
+            "WHERE code = ? AND used_at IS NULL AND revoked_at IS NULL",
+            (user_id, _iso(now), code),
+        )
+        return count > 0
+
+    async def revoke(self, code: str, now: datetime) -> bool:
+        count = await self._db.execute_rowcount(
+            "UPDATE invite_codes SET revoked_at = ? WHERE code = ? AND revoked_at IS NULL",
+            (_iso(now), code),
+        )
+        return count > 0
+
+    async def count_available(self) -> int:
+        row = await self._db.fetch_one(
+            "SELECT COUNT(*) AS count FROM invite_codes WHERE used_at IS NULL AND revoked_at IS NULL"
+        )
+        return int(row["count"]) if row else 0
+
+
+class SqliteNotifyRepository:
+    def __init__(self, db: SqliteDatabase) -> None:
+        self._db = db
+
+    async def get(self, subscription_id: int) -> NotifySubscription | None:
+        row = await self._db.fetch_one(
+            f"SELECT {_NOTIFY_COLUMNS} FROM notify_subscriptions WHERE id = ?",
+            (subscription_id,),
+        )
+        return _notify_from_row(row) if row else None
+
+    async def list_active(self, user_id: int) -> list[NotifySubscription]:
+        rows = await self._db.fetch_all(
+            f"SELECT {_NOTIFY_COLUMNS} FROM notify_subscriptions "
+            "WHERE user_id = ? AND status = 'active' ORDER BY travel_date",
+            (user_id,),
+        )
+        return [_notify_from_row(row) for row in rows]
+
+    async def get_active_for_date(self, user_id: int, travel_date: date) -> NotifySubscription | None:
+        row = await self._db.fetch_one(
+            f"SELECT {_NOTIFY_COLUMNS} FROM notify_subscriptions "
+            "WHERE user_id = ? AND travel_date = ? AND status = 'active' LIMIT 1",
+            (user_id, travel_date.isoformat()),
+        )
+        return _notify_from_row(row) if row else None
+
+    async def create(self, user_id: int, travel_date: date, now: datetime) -> NotifySubscription:
+        subscription_id = await self._db.insert(
+            "INSERT INTO notify_subscriptions (user_id, travel_date, status, created_at) VALUES (?, ?, 'active', ?)",
+            (user_id, travel_date.isoformat(), _iso(now)),
+        )
+        subscription = await self.get(subscription_id)
+        if subscription is None:
+            raise RuntimeError("Failed to create notify subscription")
+        return subscription
+
+    async def cancel(self, subscription_id: int, user_id: int, now: datetime) -> NotifySubscription | None:
+        row = await self._db.fetch_one(
+            f"SELECT {_NOTIFY_COLUMNS} FROM notify_subscriptions WHERE id = ? AND user_id = ? AND status = 'active'",
+            (subscription_id, user_id),
+        )
+        if row is None:
+            return None
+        await self._db.execute(
+            "UPDATE notify_subscriptions SET status = 'cancelled' WHERE id = ?",
+            (subscription_id,),
+        )
+        return await self.get(subscription_id)
+
+    async def mark_notified(self, subscription_id: int, now: datetime) -> None:
+        await self._db.execute(
+            "UPDATE notify_subscriptions SET status = 'notified', notified_at = ? WHERE id = ? AND status = 'active'",
+            (_iso(now), subscription_id),
+        )
+
+    async def expire(self, subscription_id: int) -> None:
+        await self._db.execute(
+            "UPDATE notify_subscriptions SET status = 'expired' WHERE id = ? AND status = 'active'",
+            (subscription_id,),
+        )
+
+    async def list_due(self, horizon: date) -> list[tuple[NotifySubscription, User]]:
+        rows = await self._db.fetch_all(
+            "SELECT "
+            "n.id AS n_id, n.user_id AS n_user_id, n.travel_date AS n_travel_date, "
+            "n.status AS n_status, n.created_at AS n_created_at, n.notified_at AS n_notified_at, "
+            "u.user_id AS u_user_id, u.chat_id AS u_chat_id, u.username AS u_username, "
+            "u.first_name AS u_first_name, u.last_name AS u_last_name, "
+            "u.language_code AS u_language_code, u.is_active AS u_is_active, u.role AS u_role, "
+            "u.timezone AS u_timezone, u.created_at AS u_created_at, u.updated_at AS u_updated_at, "
+            "u.last_seen_at AS u_last_seen_at "
+            "FROM notify_subscriptions n JOIN users u ON u.user_id = n.user_id "
+            "WHERE n.status = 'active' AND n.travel_date <= ? ORDER BY n.travel_date, n.id",
+            (horizon.isoformat(),),
+        )
+        return [(_notify_from_prefixed(row, "n_"), _user_from_prefixed(row, "u_")) for row in rows]
+
+    async def count_active(self) -> int:
+        row = await self._db.fetch_one("SELECT COUNT(*) AS count FROM notify_subscriptions WHERE status = 'active'")
+        return int(row["count"]) if row else 0
+
+
+class SqliteTrackRepository:
+    def __init__(self, db: SqliteDatabase) -> None:
+        self._db = db
+
+    async def get(self, track_id: int) -> TrackedRide | None:
+        row = await self._db.fetch_one(
+            f"SELECT {_TRACK_COLUMNS} FROM tracked_rides WHERE id = ?",
+            (track_id,),
+        )
+        return _track_from_row(row) if row else None
+
+    async def get_active(self, track_id: int, user_id: int) -> TrackedRide | None:
+        row = await self._db.fetch_one(
+            f"SELECT {_TRACK_COLUMNS} FROM tracked_rides WHERE id = ? AND user_id = ? AND status = 'active'",
+            (track_id, user_id),
+        )
+        return _track_from_row(row) if row else None
+
+    async def list_active(self, user_id: int) -> list[TrackedRide]:
+        rows = await self._db.fetch_all(
+            f"SELECT {_TRACK_COLUMNS} FROM tracked_rides "
+            "WHERE user_id = ? AND status = 'active' ORDER BY travel_date, departure_time",
+            (user_id,),
+        )
+        return [_track_from_row(row) for row in rows]
+
+    async def list_active_all(self) -> list[tuple[TrackedRide, User]]:
+        rows = await self._db.fetch_all(
+            "SELECT "
+            "t.id AS t_id, t.user_id AS t_user_id, t.travel_date AS t_travel_date, "
+            "t.city_from AS t_city_from, t.city_to AS t_city_to, "
+            "t.departure_time AS t_departure_time, t.status AS t_status, "
+            "t.checks_count AS t_checks_count, t.last_checked_at AS t_last_checked_at, "
+            "t.last_free_seats AS t_last_free_seats, t.last_price AS t_last_price, "
+            "t.created_at AS t_created_at, t.updated_at AS t_updated_at, t.found_at AS t_found_at, "
+            "u.user_id AS u_user_id, u.chat_id AS u_chat_id, u.username AS u_username, "
+            "u.first_name AS u_first_name, u.last_name AS u_last_name, "
+            "u.language_code AS u_language_code, u.is_active AS u_is_active, u.role AS u_role, "
+            "u.timezone AS u_timezone, u.created_at AS u_created_at, u.updated_at AS u_updated_at, "
+            "u.last_seen_at AS u_last_seen_at "
+            "FROM tracked_rides t JOIN users u ON u.user_id = t.user_id "
+            "WHERE t.status = 'active' ORDER BY t.travel_date, t.departure_time, t.id"
+        )
+        return [(_track_from_prefixed(row, "t_"), _user_from_prefixed(row, "u_")) for row in rows]
+
+    async def find_active(
+        self,
+        user_id: int,
+        travel_date: date,
+        city_from: str,
+        city_to: str,
+        departure_time: time,
+    ) -> TrackedRide | None:
+        row = await self._db.fetch_one(
+            f"SELECT {_TRACK_COLUMNS} FROM tracked_rides "
+            "WHERE user_id = ? AND travel_date = ? AND city_from = ? AND city_to = ? "
+            "AND departure_time = ? AND status = 'active' LIMIT 1",
+            (user_id, travel_date.isoformat(), city_from, city_to, departure_time.strftime("%H:%M")),
+        )
+        return _track_from_row(row) if row else None
+
+    async def find_inactive(
+        self,
+        user_id: int,
+        travel_date: date,
+        city_from: str,
+        city_to: str,
+    ) -> TrackedRide | None:
+        row = await self._db.fetch_one(
+            f"SELECT {_TRACK_COLUMNS} FROM tracked_rides "
+            "WHERE user_id = ? AND travel_date = ? AND city_from = ? AND city_to = ? "
+            "AND status != 'active' ORDER BY created_at DESC, id DESC LIMIT 1",
+            (user_id, travel_date.isoformat(), city_from, city_to),
+        )
+        return _track_from_row(row) if row else None
+
+    async def find_any(
+        self,
+        user_id: int,
+        travel_date: date,
+        city_from: str,
+        city_to: str,
+    ) -> TrackedRide | None:
+        row = await self._db.fetch_one(
+            f"SELECT {_TRACK_COLUMNS} FROM tracked_rides "
+            "WHERE user_id = ? AND travel_date = ? AND city_from = ? AND city_to = ? "
+            "ORDER BY created_at DESC, id DESC LIMIT 1",
+            (user_id, travel_date.isoformat(), city_from, city_to),
+        )
+        return _track_from_row(row) if row else None
+
+    async def list_inactive(self, user_id: int) -> list[TrackedRide]:
+        rows = await self._db.fetch_all(
+            f"SELECT {_TRACK_COLUMNS} FROM tracked_rides "
+            "WHERE user_id = ? AND status != 'active' ORDER BY created_at DESC, id DESC",
+            (user_id,),
+        )
+        return [_track_from_row(row) for row in rows]
+
+    async def create(
+        self,
+        user_id: int,
+        travel_date: date,
+        city_from: str,
+        city_to: str,
+        departure_time: time,
+        now: datetime,
+    ) -> TrackedRide:
+        stamp = _iso(now)
+        track_id = await self._db.insert(
+            "INSERT INTO tracked_rides (user_id, travel_date, city_from, city_to, departure_time, "
+            "status, checks_count, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'active', 0, ?, ?)",
+            (
+                user_id,
+                travel_date.isoformat(),
+                city_from,
+                city_to,
+                departure_time.strftime("%H:%M"),
+                stamp,
+                stamp,
+            ),
+        )
+        track = await self.get(track_id)
+        if track is None:
+            raise RuntimeError("Failed to create tracked ride")
+        return track
+
+    async def update_status(
+        self,
+        track_id: int,
+        status: TrackStatus,
+        now: datetime,
+    ) -> TrackedRide | None:
+        row = await self._db.fetch_one(
+            f"SELECT {_TRACK_COLUMNS} FROM tracked_rides WHERE id = ? AND status = 'active'",
+            (track_id,),
+        )
+        if row is None:
+            return None
+        stamp = _iso(now)
+        if status is TrackStatus.FOUND:
+            await self._db.execute(
+                "UPDATE tracked_rides SET status = ?, updated_at = ?, found_at = ? WHERE id = ?",
+                (status.value, stamp, stamp, track_id),
+            )
+        else:
+            await self._db.execute(
+                "UPDATE tracked_rides SET status = ?, updated_at = ? WHERE id = ?",
+                (status.value, stamp, track_id),
+            )
+        return await self.get(track_id)
+
+    async def delete(self, track_id: int) -> bool:
+        count = await self._db.execute_rowcount("DELETE FROM tracked_rides WHERE id = ?", (track_id,))
+        return count > 0
+
+    async def cleanup_inactive(
+        self,
+        user_id: int,
+        today: date,
+        max_history: int,
+    ) -> list[TrackedRide]:
+        rows = await self.list_inactive(user_id)
+        seen: set[tuple[date, str, str]] = set()
+        keep: list[TrackedRide] = []
+        for row in rows:
+            if row.travel_date < today:
+                await self.delete(row.id)
+                continue
+            key = (row.travel_date, row.city_from, row.city_to)
+            if key in seen:
+                await self.delete(row.id)
+                continue
+            seen.add(key)
+            keep.append(row)
+        for row in keep[max_history:]:
+            await self.delete(row.id)
+        return keep[:max_history]
+
+    async def list_recent_inactive(
+        self,
+        user_id: int,
+        today: date,
+        limit: int,
+    ) -> list[TrackedRide]:
+        rows = await self._db.fetch_all(
+            f"SELECT {_TRACK_COLUMNS} FROM tracked_rides "
+            "WHERE user_id = ? AND status != 'active' AND travel_date >= ? "
+            "ORDER BY travel_date, departure_time LIMIT ?",
+            (user_id, today.isoformat(), limit),
+        )
+        return [_track_from_row(row) for row in rows]
+
+    async def update_check(
+        self,
+        track_id: int,
+        *,
+        checks_count: int,
+        checked_at: datetime,
+        free_seats: int | None,
+        price: int | None,
+        now: datetime,
+    ) -> None:
+        await self._db.execute(
+            "UPDATE tracked_rides SET checks_count = ?, last_checked_at = ?, "
+            "last_free_seats = ?, last_price = ?, updated_at = ? WHERE id = ?",
+            (checks_count, _iso(checked_at), free_seats, price, _iso(now), track_id),
+        )
+
+    async def mark_found(
+        self,
+        track_id: int,
+        *,
+        free_seats: int,
+        price: int | None,
+        now: datetime,
+    ) -> None:
+        stamp = _iso(now)
+        await self._db.execute(
+            "UPDATE tracked_rides SET status = 'found', found_at = ?, last_free_seats = ?, "
+            "last_price = ?, updated_at = ? WHERE id = ?",
+            (stamp, free_seats, price, stamp, track_id),
+        )
+
+    async def count_active(self) -> int:
+        row = await self._db.fetch_one("SELECT COUNT(*) AS count FROM tracked_rides WHERE status = 'active'")
+        return int(row["count"]) if row else 0
+
+    async def count_same_route(
+        self,
+        user_id: int,
+        travel_date: date,
+        city_from: str,
+        city_to: str,
+        departure_time: time,
+    ) -> int:
+        row = await self._db.fetch_one(
+            "SELECT COUNT(*) AS count FROM tracked_rides "
+            "WHERE status = 'active' AND user_id != ? AND travel_date = ? "
+            "AND city_from = ? AND city_to = ? AND departure_time = ?",
+            (user_id, travel_date.isoformat(), city_from, city_to, departure_time.strftime("%H:%M")),
+        )
+        return int(row["count"]) if row else 0
+
+    async def list_history(self, user_id: int, limit: int) -> list[TrackedRide]:
+        rows = await self._db.fetch_all(
+            f"SELECT {_TRACK_COLUMNS} FROM tracked_rides "
+            "WHERE user_id = ? AND status != 'active' ORDER BY updated_at DESC LIMIT ?",
+            (user_id, limit),
+        )
+        return [_track_from_row(row) for row in rows]
+
+
+class SqliteSearchHistoryRepository:
+    def __init__(self, db: SqliteDatabase) -> None:
+        self._db = db
+
+    async def list_recent(self, user_id: int, limit: int) -> list[SearchHistoryEntry]:
+        rows = await self._db.fetch_all(
+            f"SELECT {_SEARCH_COLUMNS} FROM search_history "
+            "WHERE user_id = ? ORDER BY last_used_at DESC, id DESC LIMIT ?",
+            (user_id, limit),
+        )
+        return [_search_from_row(row) for row in rows]
+
+    async def upsert(
+        self,
+        user_id: int,
+        travel_date: date,
+        city_from: str,
+        city_to: str,
+        now: datetime,
+    ) -> SearchHistoryEntry:
+        stamp = _iso(now)
+        await self._db.execute(
+            "INSERT INTO search_history (user_id, travel_date, city_from, city_to, use_count, "
+            "created_at, last_used_at) VALUES (?, ?, ?, ?, 1, ?, ?) "
+            "ON CONFLICT(user_id, travel_date, city_from, city_to) DO UPDATE SET "
+            "use_count = search_history.use_count + 1, last_used_at = excluded.last_used_at",
+            (user_id, travel_date.isoformat(), city_from, city_to, stamp, stamp),
+        )
+        row = await self._db.fetch_one(
+            f"SELECT {_SEARCH_COLUMNS} FROM search_history "
+            "WHERE user_id = ? AND travel_date = ? AND city_from = ? AND city_to = ?",
+            (user_id, travel_date.isoformat(), city_from, city_to),
+        )
+        if row is None:
+            raise RuntimeError("Failed to upsert search history")
+        return _search_from_row(row)
+
+    async def cleanup(self, user_id: int, today: date, keep_stored: int) -> None:
+        await self._db.execute(
+            "DELETE FROM search_history WHERE user_id = ? AND travel_date < ?",
+            (user_id, today.isoformat()),
+        )
+        await self._db.execute(
+            "DELETE FROM search_history WHERE user_id = ? AND id NOT IN ("
+            "SELECT id FROM search_history WHERE user_id = ? "
+            "ORDER BY last_used_at DESC, id DESC LIMIT ?)",
+            (user_id, user_id, keep_stored),
+        )
+
+
+class SqliteFavoriteRepository:
+    def __init__(self, db: SqliteDatabase) -> None:
+        self._db = db
+
+    async def list(self, user_id: int) -> list[FavoriteRoute]:
+        rows = await self._db.fetch_all(
+            f"SELECT {_FAVORITE_COLUMNS} FROM favorite_routes WHERE user_id = ? ORDER BY created_at DESC, id DESC",
+            (user_id,),
+        )
+        return [_favorite_from_row(row) for row in rows]
+
+    async def get(self, favorite_id: int) -> FavoriteRoute | None:
+        row = await self._db.fetch_one(
+            f"SELECT {_FAVORITE_COLUMNS} FROM favorite_routes WHERE id = ?",
+            (favorite_id,),
+        )
+        return _favorite_from_row(row) if row else None
+
+    async def add(
+        self,
+        user_id: int,
+        city_from: str,
+        city_to: str,
+        label: str | None,
+        now: datetime,
+    ) -> FavoriteRoute:
+        await self._db.execute(
+            "INSERT INTO favorite_routes (user_id, city_from, city_to, label, created_at) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(user_id, city_from, city_to) DO UPDATE SET label = excluded.label",
+            (user_id, city_from, city_to, label, _iso(now)),
+        )
+        row = await self._db.fetch_one(
+            f"SELECT {_FAVORITE_COLUMNS} FROM favorite_routes WHERE user_id = ? AND city_from = ? AND city_to = ?",
+            (user_id, city_from, city_to),
+        )
+        if row is None:
+            raise RuntimeError("Failed to add favorite route")
+        return _favorite_from_row(row)
+
+    async def remove(self, favorite_id: int, user_id: int) -> bool:
+        count = await self._db.execute_rowcount(
+            "DELETE FROM favorite_routes WHERE id = ? AND user_id = ?",
+            (favorite_id, user_id),
+        )
+        return count > 0
+
+    async def exists(self, user_id: int, city_from: str, city_to: str) -> bool:
+        row = await self._db.fetch_one(
+            "SELECT 1 AS present FROM favorite_routes WHERE user_id = ? AND city_from = ? AND city_to = ?",
+            (user_id, city_from, city_to),
+        )
+        return row is not None
+
+
+class SqliteSystemStateRepository:
+    def __init__(self, db: SqliteDatabase) -> None:
+        self._db = db
+
+    async def get(self, now: datetime) -> SystemState:
+        rows = await self._db.fetch_all("SELECT key, value FROM system_state")
+        values = {str(row["key"]): str(row["value"]) for row in rows}
+        fallback = _iso(now)
+
+        def timestamp(key: SystemStateKey) -> datetime:
+            return _dt(values.get(key.value, fallback))
+
+        execution = values.get(SystemStateKey.REMINDER_TRACK_EXECUTION_TIME.value, "0")
+        try:
+            execution_time = float(execution)
+        except ValueError:
+            execution_time = 0.0
+
+        return SystemState(
+            start_time=timestamp(SystemStateKey.START_TIME),
+            exception_time=timestamp(SystemStateKey.EXCEPTION_TIME),
+            reminder_track_time=timestamp(SystemStateKey.REMINDER_TRACK_TIME),
+            reminder_track_execution_time=execution_time,
+            reminder_notify_time=timestamp(SystemStateKey.REMINDER_NOTIFY_TIME),
+            logs_clear_time=timestamp(SystemStateKey.LOGS_CLEAR_TIME),
+        )
+
+    async def set(self, key: SystemStateKey, value: str | float | datetime, now: datetime) -> None:
+        if isinstance(value, datetime):
+            text = _iso(value)
+        elif isinstance(value, float):
+            text = str(value)
+        else:
+            text = value
+        await self._db.execute(
+            "INSERT INTO system_state (key, value, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            (key.value, text, _iso(now)),
+        )
+
+    async def ensure_defaults(self, now: datetime) -> None:
+        stamp = _iso(now)
+        for key in SystemStateKey:
+            value = "0" if key is SystemStateKey.REMINDER_TRACK_EXECUTION_TIME else stamp
+            await self._db.execute(
+                "INSERT OR IGNORE INTO system_state (key, value, updated_at) VALUES (?, ?, ?)",
+                (key.value, value, stamp),
+            )
+
+
+class SqliteFeedbackRepository:
+    def __init__(self, db: SqliteDatabase) -> None:
+        self._db = db
+
+    async def create(self, user_id: int, text: str, now: datetime) -> FeedbackMessage:
+        stamp = _iso(now)
+        feedback_id = await self._db.insert(
+            "INSERT INTO feedback_messages (user_id, text, status, created_at) VALUES (?, ?, 'new', ?)",
+            (user_id, text, stamp),
+        )
+        return FeedbackMessage(
+            id=feedback_id,
+            user_id=user_id,
+            text=text,
+            status=FeedbackStatus.NEW,
+            created_at=now,
+            forwarded_at=None,
+        )
+
+    async def update_status(
+        self,
+        feedback_id: int,
+        status: FeedbackStatus,
+        now: datetime,
+    ) -> None:
+        await self._db.execute(
+            "UPDATE feedback_messages SET status = ?, forwarded_at = ? WHERE id = ?",
+            (status.value, _iso(now) if status is FeedbackStatus.SENT else None, feedback_id),
+        )
+
+    async def list_recent(self, limit: int) -> list[FeedbackMessage]:
+        rows = await self._db.fetch_all(
+            "SELECT id, user_id, text, status, created_at, forwarded_at "
+            "FROM feedback_messages ORDER BY created_at DESC, id DESC LIMIT ?",
+            (limit,),
+        )
+        return [
+            FeedbackMessage(
+                id=int(row["id"]),
+                user_id=int(row["user_id"]),
+                text=str(row["text"]),
+                status=FeedbackStatus(row["status"]),
+                created_at=_dt(row["created_at"]),
+                forwarded_at=_dt(row["forwarded_at"]) if row["forwarded_at"] else None,
+            )
+            for row in rows
+        ]
+
+
+class SqliteAnnouncementRepository:
+    def __init__(self, db: SqliteDatabase) -> None:
+        self._db = db
+
+    async def create(self, text: str, created_by: int | None, now: datetime) -> Announcement:
+        announcement_id = await self._db.insert(
+            "INSERT INTO announcements (text, created_by, created_at) VALUES (?, ?, ?)",
+            (text, created_by, _iso(now)),
+        )
+        return Announcement(
+            id=announcement_id,
+            text=text,
+            created_by=created_by,
+            created_at=now,
+            sent_count=0,
+            failed_count=0,
+        )
+
+    async def update_counts(self, announcement_id: int, sent: int, failed: int) -> None:
+        await self._db.execute(
+            "UPDATE announcements SET sent_count = ?, failed_count = ? WHERE id = ?",
+            (sent, failed, announcement_id),
+        )
