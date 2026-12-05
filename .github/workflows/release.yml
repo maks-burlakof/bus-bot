@@ -101,6 +101,14 @@ jobs:
             --head "${branch}" \
             --title "chore: release ${TAG}" \
             --body "Automated release ${TAG}.")
+          checks=0
+          for _ in $(seq 1 60); do
+            checks=$(gh pr view "${pr_url}" --json statusCheckRollup --jq '.statusCheckRollup | length')
+            [ "${checks}" -gt 0 ] && break
+            sleep 5
+          done
+          test "${checks}" -gt 0
+          gh pr checks "${pr_url}" --watch --interval 10
           gh pr merge "${pr_url}" --rebase
           echo "url=${pr_url}" >> "$GITHUB_OUTPUT"
           echo "branch=${branch}" >> "$GITHUB_OUTPUT"
