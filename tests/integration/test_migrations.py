@@ -1,0 +1,190 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+
+from bus_bot.adapters.db.migrations import run_migrations
+
+LEGACY_SCHEMA = """
+CREATE TABLE users (
+    "user_id" INTEGER PRIMARY KEY NOT NULL UNIQUE,
+    "username" TEXT,
+    "chat_id" INTEGER NOT NULL,
+    "is_active" BOOLEAN NOT NULL CHECK ("is_active" IN (0, 1)),
+    "level" INT NOT NULL CHECK ("level" IN (1, 2)),
+    "notify_data" JSON,
+    "track_data" JSON,
+    "parse_data" JSON
+);
+CREATE TABLE invite_codes ("code" TEXT NOT NULL);
+CREATE TABLE system (
+    "id" INTEGER NOT NULL UNIQUE DEFAULT 0,
+    "start_time" TEXT NOT NULL DEFAULT '2023-12-20 21:10:55',
+    "exception_time" TEXT NOT NULL DEFAULT '2023-12-20 21:10:55',
+    "reminder_track_time" TEXT NOT NULL DEFAULT '2023-12-20 21:10:55',
+    "reminder_track_execution_time" TEXT NOT NULL DEFAULT '0',
+    "reminder_notify_time" TEXT NOT NULL DEFAULT '2023-12-20 21:10:55',
+    "logs_clear_time" TEXT NOT NULL DEFAULT '2023-12-20 21:10:55'
+);
+INSERT INTO system DEFAULT VALUES;
+"""
+
+
+def _create_legacy_db(path: Path) -> None:
+    connection = sqlite3.connect(path)
+    try:
+        connection.executescript(LEGACY_SCHEMA)
+        notify = json.dumps([{"date": "2027-01-01"}], ensure_ascii=False)
+        tracks = json.dumps(
+            [
+                {
+                    "date": "2027-01-02",
+                    "from": "Витебск",
+                    "to": "Минск",
+                    "time": "04:30",
+                    "passed": 3,
+                    "is_active": 1,
+                },
+                {
+                    "date": "2026-01-01",
+                    "from": "Минск",
+                    "to": "Витебск",
+                    "time": "06:00",
+                    "passed": 0,
+                    "is_active": 0,
+                },
+            ],
+            ensure_ascii=False,
+        )
+        searches = json.dumps(
+            [{"date": "2026-06-01", "from": "Витебск", "to": "Минск"}],
+            ensure_ascii=False,
+        )
+        connection.execute(
+            "INSERT INTO users VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (1001, "tester", 1001, 1, 1, notify, tracks, searches),
+        )
+        connection.execute(
+            "INSERT INTO users VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (1002, None, 1002, 0, 2, "[]", "[]", "not-json"),
+        )
+        connection.execute("INSERT INTO invite_codes VALUES ('LEGACYCODE123')")
+        connection.execute(
+            "UPDATE system SET start_time = ?, reminder_track_time = ?, reminder_track_execution_time = ? WHERE id = 0",
+            ("2025-10-20 02:00:02", "2025-10-20 02:00:02", "1.5"),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+
+async def test_fresh_database_migration(tmp_path: Path) -> None:
+    path = tmp_path / "fresh.db"
+    report = await run_migrations(path)
+    assert report.applied == [1, 2]
+    assert report.imported_users == 0
+    connection = sqlite3.connect(path)
+    try:
+        tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        assert {
+            "users",
+            "notify_subscriptions",
+            "tracked_rides",
+            "search_history",
+            "favorite_routes",
+            "invite_codes",
+            "system_state",
+            "feedback_messages",
+            "announcements",
+            "schema_migrations",
+        } <= tables
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
+    finally:
+        connection.close()
+
+    second = await run_migrations(path)
+    assert second.applied == []
+
+
+async def test_legacy_database_import(tmp_path: Path) -> None:
+    path = tmp_path / "legacy.db"
+    _create_legacy_db(path)
+    report = await run_migrations(path, "Europe/Minsk")
+    assert report.applied == [1, 2]
+    assert report.backup_path is not None and report.backup_path.exists()
+    assert report.imported_users == 2
+    assert report.imported_notify == 1
+    assert report.imported_tracks == 2
+    assert report.imported_searches == 1
+    assert report.imported_invites == 1
+
+    connection = sqlite3.connect(path)
+    connection.row_factory = sqlite3.Row
+    try:
+        users = connection.execute("SELECT * FROM users ORDER BY user_id").fetchall()
+        assert len(users) == 2
+        assert users[0]["role"] == "user"
+        assert users[1]["role"] == "admin"
+        assert users[0]["username"] == "tester"
+        assert users[1]["username"] is None
+
+        notify = connection.execute("SELECT * FROM notify_subscriptions").fetchall()
+        assert len(notify) == 1
+        assert notify[0]["travel_date"] == "2027-01-01"
+        assert notify[0]["status"] == "active"
+
+        tracks = connection.execute("SELECT * FROM tracked_rides ORDER BY travel_date").fetchall()
+        assert len(tracks) == 2
+        assert tracks[0]["status"] == "expired"
+        assert tracks[1]["status"] == "active"
+        assert tracks[1]["checks_count"] == 3
+
+        searches = connection.execute("SELECT * FROM search_history").fetchall()
+        assert len(searches) == 1
+        assert searches[0]["use_count"] == 1
+
+        invites = connection.execute("SELECT * FROM invite_codes").fetchall()
+        assert len(invites) == 1
+        assert invites[0]["code"] == "LEGACYCODE123"
+
+        system = {row["key"]: row["value"] for row in connection.execute("SELECT key, value FROM system_state")}
+        assert system["start_time"] == "2025-10-19T23:00:02.000Z"
+        assert system["reminder_track_execution_time"] == "1.5"
+        assert connection.execute("SELECT name FROM sqlite_master WHERE name = 'legacy_users'").fetchone() is None
+    finally:
+        connection.close()
+
+
+async def test_legacy_invalid_rows_and_missing_system(tmp_path: Path) -> None:
+    path = tmp_path / "legacy_bad.db"
+    connection = sqlite3.connect(path)
+    try:
+        connection.executescript(LEGACY_SCHEMA.replace("INSERT INTO system DEFAULT VALUES;", ""))
+        connection.execute(
+            "INSERT INTO users VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                3003,
+                "bad",
+                3003,
+                1,
+                1,
+                json.dumps([{"date": "bad"}]),
+                json.dumps([{"date": "bad"}]),
+                json.dumps([{"from": "Витебск"}]),
+            ),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+    report = await run_migrations(path, "Europe/Minsk")
+    assert report.imported_users == 1
+    assert report.imported_notify == 0
+    assert report.imported_tracks == 0
+    assert report.imported_searches == 0
+    assert report.warnings
+    connection = sqlite3.connect(path)
+    try:
+        assert connection.execute("SELECT COUNT(*) FROM system_state").fetchone()[0] == 0
+    finally:
+        connection.close()

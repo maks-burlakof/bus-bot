@@ -1,0 +1,104 @@
+from __future__ import annotations
+
+from bus_bot.adapters.db.sqlite import SqliteDatabase
+from bus_bot.domain.models import FeedbackStatus, SystemStateKey, TelegramProfile, UserRole
+from bus_bot.use_cases.announcements import SendAnnouncementUseCase
+from bus_bot.use_cases.feedback import FeedbackResult, SubmitFeedbackUseCase
+from bus_bot.use_cases.invites import GenerateInviteCodesUseCase, ListInviteCodesUseCase
+from bus_bot.use_cases.system import (
+    GetSystemStatusUseCase,
+    InitializeSystemUseCase,
+    UpdateSystemStateUseCase,
+)
+from tests.fakes import FixedClock, RecordingNotifier, make_profile
+
+
+async def test_generate_invite_codes(db: SqliteDatabase, clock: FixedClock) -> None:
+    await db.users.create(
+        make_profile(user_id=1001),
+        role=UserRole.USER,
+        timezone="Europe/Minsk",
+        now=clock.now(),
+    )
+    generated = await GenerateInviteCodesUseCase(db, clock)(created_by=1001)
+    assert len(generated) == 5
+    assert len(set(generated)) == 5
+    available = await ListInviteCodesUseCase(db)()
+    assert len(available) == 5
+    assert await db.invites.mark_used(generated[0], 1001, clock.now())
+    available = await ListInviteCodesUseCase(db)()
+    assert len(available) == 4
+
+
+async def test_send_announcement(
+    db: SqliteDatabase,
+    clock: FixedClock,
+    notifier: RecordingNotifier,
+    user: TelegramProfile,
+) -> None:
+    second = make_profile(user_id=2002, username="second")
+    await db.users.create(
+        second,
+        role=UserRole.USER,
+        timezone="Europe/Minsk",
+        now=clock.now(),
+    )
+    outcome = await SendAnnouncementUseCase(db, clock, notifier)("Test announcement", 1001)
+    assert outcome.sent == 2
+    assert outcome.failed == 0
+    assert len(notifier.announcements) == 2
+
+
+async def test_submit_feedback(
+    db: SqliteDatabase,
+    clock: FixedClock,
+    notifier: RecordingNotifier,
+    user: TelegramProfile,
+) -> None:
+    stored = await db.users.get(user.user_id)
+    assert stored is not None
+    outcome = await SubmitFeedbackUseCase(db, clock, notifier)(stored, "Hello admin")
+    assert outcome.result is FeedbackResult.SENT
+    assert outcome.feedback.status is FeedbackStatus.SENT
+    assert notifier.feedback == [(stored, "Hello admin")]
+
+
+async def test_system_state(db: SqliteDatabase, clock: FixedClock) -> None:
+    await InitializeSystemUseCase(db, clock)()
+    state = await GetSystemStatusUseCase(db, clock)()
+    assert state.start_time == clock.now()
+    await UpdateSystemStateUseCase(db, clock)(SystemStateKey.EXCEPTION_TIME, clock.now())
+    state = await GetSystemStatusUseCase(db, clock)()
+    assert state.exception_time == clock.now()
+
+
+async def test_database_view(db: SqliteDatabase, clock: FixedClock, user: TelegramProfile) -> None:
+    from datetime import time, timedelta
+
+    from bus_bot.domain.models import TrackStatus
+    from bus_bot.use_cases.database_view import GetDatabaseViewUseCase
+
+    await db.notifications.create(user.user_id, clock.today() + timedelta(days=30), clock.now())
+    active = await db.tracks.create(
+        user.user_id,
+        clock.today() + timedelta(days=5),
+        "Витебск",
+        "Минск",
+        time(4, 30),
+        clock.now(),
+    )
+    inactive = await db.tracks.create(
+        user.user_id,
+        clock.today() + timedelta(days=6),
+        "Минск",
+        "Витебск",
+        time(5, 30),
+        clock.now(),
+    )
+    await db.tracks.update_status(inactive.id, TrackStatus.CANCELLED, clock.now())
+    compact = await GetDatabaseViewUseCase(db)(False)
+    assert len(compact) == 1
+    assert len(compact[0].notify_dates) == 1
+    assert [track.id for track in compact[0].tracks] == [active.id]
+    full = await GetDatabaseViewUseCase(db)(True)
+    assert len(full[0].tracks) == 2

@@ -1,0 +1,60 @@
+from __future__ import annotations
+
+from aiogram.filters.callback_data import CallbackData
+
+
+class MenuCB(CallbackData, prefix="menu"):
+    action: str
+
+
+class CalendarCB(CallbackData, prefix="cal"):
+    flow: str
+    action: str
+    year: int
+    month: int
+    day: int = 0
+
+
+class CityCB(CallbackData, prefix="city"):
+    flow: str
+    action: str
+    date: str
+    from_id: str = "-"
+    to_id: str = "-"
+    city_id: str = "-"
+    side: str = "-"
+
+
+class TimeCB(CallbackData, prefix="time"):
+    flow: str
+    date: str
+    from_id: str
+    to_id: str
+    time: str
+    free_seats: int
+
+
+class NotifyCB(CallbackData, prefix="notify"):
+    action: str
+    subscription_id: int = 0
+
+
+class TrackCB(CallbackData, prefix="track"):
+    action: str
+    track_id: int = 0
+
+
+class FavoriteCB(CallbackData, prefix="fav"):
+    action: str
+    from_id: str = "-"
+    to_id: str = "-"
+    favorite_id: int = 0
+
+
+class AdminCB(CallbackData, prefix="admin"):
+    action: str
+
+
+class ConfirmCB(CallbackData, prefix="confirm"):
+    flow: str
+    action: str

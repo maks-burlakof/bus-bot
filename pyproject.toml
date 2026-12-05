@@ -1,0 +1,123 @@
+[build-system]
+requires = ["hatchling>=1.33"]
+build-backend = "hatchling.build"
+
+[project]
+name = "bus-bot"
+version = "3.0.0"
+description = "Telegram bot for route.by minibus availability reminders"
+readme = "README.md"
+requires-python = ">=3.15"
+license = { file = "COPYING" }
+authors = [{ name = "maks-burlakof" }]
+dependencies = [
+    "aiogram>=3.34,<4",
+    "aiohttp>=3.14,<4",
+    "apscheduler>=3.11,<4",
+    "aiosqlite>=0.22,<1",
+    "pydantic-settings>=2.16,<3",
+    "python-dotenv>=1.2,<2",
+    "structlog>=26,<27",
+    "tzdata>=2026.6",
+]
+
+[project.scripts]
+bus-bot = "bus_bot.__main__:main"
+bus-bot-reminder = "bus_bot.workers.reminder:main"
+bus-bot-migrate = "bus_bot.tools.migrate:main"
+
+[dependency-groups]
+dev = [
+    "mypy>=2.4,<3",
+    "pre-commit>=4.7,<5",
+    "pytest>=9.2,<10",
+    "pytest-asyncio>=1.5,<2",
+    "pytest-cov>=7.1,<8",
+    "ruff>=0.17,<1",
+]
+smoke = ["telethon>=1.42,<2"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/bus_bot"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/bus_bot", "tests", "README.md", "COPYING", "pyproject.toml"]
+
+[tool.uv]
+default-groups = ["dev"]
+
+[tool.ruff]
+target-version = "py315"
+line-length = 120
+src = ["src", "tests"]
+
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "C4", "ASYNC", "RUF", "S"]
+ignore = ["E501", "S105", "S106", "S311", "RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["bus_bot"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "S311"]
+"src/bus_bot/tools/**" = ["S"]
+"src/bus_bot/healthcheck.py" = ["S108"]
+"src/bus_bot/__main__.py" = ["S108"]
+"src/bus_bot/adapters/db/sqlite.py" = ["S608"]
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.mypy]
+python_version = "3.15"
+strict = true
+mypy_path = "src"
+plugins = ["pydantic.mypy"]
+warn_unused_ignores = true
+warn_unreachable = true
+show_error_codes = true
+
+[[tool.mypy.overrides]]
+module = "tests.*"
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
+check_untyped_defs = true
+
+[[tool.mypy.overrides]]
+module = "apscheduler.*"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "telethon.*"
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers", "--strict-config", "--basetemp=.pytest_tmp"]
+filterwarnings = ["error"]
+
+[tool.coverage.run]
+source = ["bus_bot"]
+branch = true
+omit = [
+    "src/bus_bot/__main__.py",
+    "src/bus_bot/workers/*",
+    "src/bus_bot/tools/*",
+    "src/bus_bot/bootstrap.py",
+    "src/bus_bot/healthcheck.py",
+    "src/bus_bot/config/logging.py",
+    "src/bus_bot/ports/*",
+]
+
+[tool.coverage.report]
+fail_under = 85
+show_missing = true
+skip_covered = true
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+]

@@ -1,0 +1,72 @@
+from datetime import date
+from typing import Any
+
+from aiogram import Bot
+from aiogram.exceptions import TelegramAPIError
+
+from bus_bot.domain.models import TrackedRide, User
+from bus_bot.drivers.telegram.formatters import format_notify_notification, format_track_notification
+from bus_bot.drivers.telegram.keyboards import buy_ticket_reminder_keyboard
+from bus_bot.drivers.telegram.texts import MessageCatalog
+from bus_bot.ports.notifier import DeliveryResult
+
+
+class AiogramNotifier:
+    def __init__(
+        self,
+        bot: Bot,
+        catalog: MessageCatalog,
+        *,
+        admin_chat_id: int,
+        logger: Any,
+    ) -> None:
+        self._bot = bot
+        self._catalog = catalog
+        self._admin_chat_id = admin_chat_id
+        self._logger = logger
+
+    async def _send(self, chat_id: int, text: str, **kwargs: Any) -> DeliveryResult:
+        try:
+            await self._bot.send_message(chat_id, text, **kwargs)
+        except TelegramAPIError as error:
+            self._logger.warning(
+                "notification.failed",
+                chat_id=chat_id,
+                error=type(error).__name__,
+            )
+            return DeliveryResult(ok=False, error=str(error))
+        return DeliveryResult(ok=True)
+
+    async def send_notify_available(self, user: User, travel_date: date) -> DeliveryResult:
+        return await self._send(
+            user.chat_id,
+            format_notify_notification(travel_date),
+            parse_mode="Markdown",
+        )
+
+    async def send_seats_available(
+        self,
+        user: User,
+        track: TrackedRide,
+        ticket_url: str,
+    ) -> DeliveryResult:
+        return await self._send(
+            user.chat_id,
+            format_track_notification(track),
+            parse_mode="Markdown",
+            reply_markup=buy_ticket_reminder_keyboard(ticket_url),
+        )
+
+    async def send_announcement(self, user: User, text: str) -> DeliveryResult:
+        return await self._send(
+            user.chat_id,
+            self._catalog.get("announcement_users") % text,
+            parse_mode="Markdown",
+        )
+
+    async def send_feedback_to_admin(self, user: User, text: str) -> DeliveryResult:
+        message = "#info:" + self._catalog.get("feedback_admin") % (user.display_name, text)
+        return await self._send(self._admin_chat_id, message)
+
+    async def send_admin_message(self, text: str) -> DeliveryResult:
+        return await self._send(self._admin_chat_id, text)

@@ -1,0 +1,22 @@
+services:
+  bot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ghcr.io/maks-burlakof/bus-bot:local
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_PATH: /data/users.db
+      LOG_DIR: /data/logs
+      TZ: Europe/Minsk
+    volumes:
+      - ./data:/data
+    restart: unless-stopped
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

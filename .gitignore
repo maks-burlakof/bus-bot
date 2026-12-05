@@ -1,16 +1,39 @@
 # IDE files
 /venv/
 .idea/
+.vscode/
 __pycache__/
-.ipynb_checkpoints/
 *.pyc
 *.pyo
+.ipynb_checkpoints/
 
-# trash
-*.bak
-*.log
+# Python tooling
+.venv/
+.mypy_cache/
+.pytest_cache/
+.pytest_tmp*/
+.ruff_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+dist/
+build/
+*.egg-info/
 
-# dev files
+# Runtime data
 .env
+data/
+logs/*.log
+logs/*.log.*
 *.db
+*.db-shm
+*.db-wal
+*.bak
+*.bak-*
 *.ipynb
+
+# Dev-only files
+.agents/
+.gigatool/
+graphify-out/

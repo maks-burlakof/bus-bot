@@ -1,0 +1,286 @@
+from contextlib import AbstractAsyncContextManager
+from datetime import date, datetime, time
+from typing import Protocol
+
+from bus_bot.domain.models import (
+    Announcement,
+    FavoriteRoute,
+    FeedbackMessage,
+    FeedbackStatus,
+    InviteCode,
+    NotifySubscription,
+    SearchHistoryEntry,
+    SystemState,
+    SystemStateKey,
+    TelegramProfile,
+    TrackedRide,
+    TrackStatus,
+    User,
+    UserRole,
+)
+
+
+class UserRepository(Protocol):
+    async def get(self, user_id: int) -> User | None: ...
+
+    async def get_by_chat_id(self, chat_id: int) -> User | None: ...
+
+    async def list_all(self) -> list[User]: ...
+
+    async def list_active(self) -> list[User]: ...
+
+    async def create(
+        self,
+        profile: TelegramProfile,
+        *,
+        role: UserRole,
+        timezone: str,
+        now: datetime,
+    ) -> User: ...
+
+    async def update_profile(self, profile: TelegramProfile, now: datetime) -> User | None: ...
+
+    async def touch(self, user_id: int, now: datetime) -> None: ...
+
+    async def set_active(self, user_id: int, active: bool, now: datetime) -> User | None: ...
+
+    async def count(self) -> int: ...
+
+
+class InviteCodeRepository(Protocol):
+    async def get(self, code: str) -> InviteCode | None: ...
+
+    async def list_available(self) -> list[InviteCode]: ...
+
+    async def create_many(
+        self,
+        codes: list[str],
+        *,
+        created_by: int | None,
+        now: datetime,
+    ) -> None: ...
+
+    async def mark_used(self, code: str, user_id: int, now: datetime) -> bool: ...
+
+    async def revoke(self, code: str, now: datetime) -> bool: ...
+
+    async def count_available(self) -> int: ...
+
+
+class NotifyRepository(Protocol):
+    async def get(self, subscription_id: int) -> NotifySubscription | None: ...
+
+    async def list_active(self, user_id: int) -> list[NotifySubscription]: ...
+
+    async def get_active_for_date(self, user_id: int, travel_date: date) -> NotifySubscription | None: ...
+
+    async def create(self, user_id: int, travel_date: date, now: datetime) -> NotifySubscription: ...
+
+    async def cancel(self, subscription_id: int, user_id: int, now: datetime) -> NotifySubscription | None: ...
+
+    async def mark_notified(self, subscription_id: int, now: datetime) -> None: ...
+
+    async def expire(self, subscription_id: int) -> None: ...
+
+    async def list_due(self, horizon: date) -> list[tuple[NotifySubscription, User]]: ...
+
+    async def count_active(self) -> int: ...
+
+
+class TrackRepository(Protocol):
+    async def get(self, track_id: int) -> TrackedRide | None: ...
+
+    async def get_active(self, track_id: int, user_id: int) -> TrackedRide | None: ...
+
+    async def list_active(self, user_id: int) -> list[TrackedRide]: ...
+
+    async def list_active_all(self) -> list[tuple[TrackedRide, User]]: ...
+
+    async def find_active(
+        self,
+        user_id: int,
+        travel_date: date,
+        city_from: str,
+        city_to: str,
+        departure_time: time,
+    ) -> TrackedRide | None: ...
+
+    async def find_inactive(
+        self,
+        user_id: int,
+        travel_date: date,
+        city_from: str,
+        city_to: str,
+    ) -> TrackedRide | None: ...
+
+    async def find_any(
+        self,
+        user_id: int,
+        travel_date: date,
+        city_from: str,
+        city_to: str,
+    ) -> TrackedRide | None: ...
+
+    async def list_inactive(self, user_id: int) -> list[TrackedRide]: ...
+
+    async def create(
+        self,
+        user_id: int,
+        travel_date: date,
+        city_from: str,
+        city_to: str,
+        departure_time: time,
+        now: datetime,
+    ) -> TrackedRide: ...
+
+    async def update_status(
+        self,
+        track_id: int,
+        status: TrackStatus,
+        now: datetime,
+    ) -> TrackedRide | None: ...
+
+    async def delete(self, track_id: int) -> bool: ...
+
+    async def cleanup_inactive(
+        self,
+        user_id: int,
+        today: date,
+        max_history: int,
+    ) -> list[TrackedRide]: ...
+
+    async def list_recent_inactive(
+        self,
+        user_id: int,
+        today: date,
+        limit: int,
+    ) -> list[TrackedRide]: ...
+
+    async def update_check(
+        self,
+        track_id: int,
+        *,
+        checks_count: int,
+        checked_at: datetime,
+        free_seats: int | None,
+        price: int | None,
+        now: datetime,
+    ) -> None: ...
+
+    async def mark_found(
+        self,
+        track_id: int,
+        *,
+        free_seats: int,
+        price: int | None,
+        now: datetime,
+    ) -> None: ...
+
+    async def count_active(self) -> int: ...
+
+    async def count_same_route(
+        self,
+        user_id: int,
+        travel_date: date,
+        city_from: str,
+        city_to: str,
+        departure_time: time,
+    ) -> int: ...
+
+    async def list_history(self, user_id: int, limit: int) -> list[TrackedRide]: ...
+
+
+class SearchHistoryRepository(Protocol):
+    async def list_recent(self, user_id: int, limit: int) -> list[SearchHistoryEntry]: ...
+
+    async def upsert(
+        self,
+        user_id: int,
+        travel_date: date,
+        city_from: str,
+        city_to: str,
+        now: datetime,
+    ) -> SearchHistoryEntry: ...
+
+    async def cleanup(self, user_id: int, today: date, keep_stored: int) -> None: ...
+
+
+class FavoriteRepository(Protocol):
+    async def list(self, user_id: int) -> list[FavoriteRoute]: ...
+
+    async def get(self, favorite_id: int) -> FavoriteRoute | None: ...
+
+    async def add(
+        self,
+        user_id: int,
+        city_from: str,
+        city_to: str,
+        label: str | None,
+        now: datetime,
+    ) -> FavoriteRoute: ...
+
+    async def remove(self, favorite_id: int, user_id: int) -> bool: ...
+
+    async def exists(self, user_id: int, city_from: str, city_to: str) -> bool: ...
+
+
+class SystemStateRepository(Protocol):
+    async def get(self, now: datetime) -> SystemState: ...
+
+    async def set(self, key: SystemStateKey, value: str | float | datetime, now: datetime) -> None: ...
+
+    async def ensure_defaults(self, now: datetime) -> None: ...
+
+
+class FeedbackRepository(Protocol):
+    async def create(self, user_id: int, text: str, now: datetime) -> FeedbackMessage: ...
+
+    async def update_status(
+        self,
+        feedback_id: int,
+        status: FeedbackStatus,
+        now: datetime,
+    ) -> None: ...
+
+    async def list_recent(self, limit: int) -> list[FeedbackMessage]: ...
+
+
+class AnnouncementRepository(Protocol):
+    async def create(self, text: str, created_by: int | None, now: datetime) -> Announcement: ...
+
+    async def update_counts(self, announcement_id: int, sent: int, failed: int) -> None: ...
+
+
+class Database(Protocol):
+    @property
+    def users(self) -> UserRepository: ...
+
+    @property
+    def invites(self) -> InviteCodeRepository: ...
+
+    @property
+    def notifications(self) -> NotifyRepository: ...
+
+    @property
+    def tracks(self) -> TrackRepository: ...
+
+    @property
+    def search_history(self) -> SearchHistoryRepository: ...
+
+    @property
+    def favorites(self) -> FavoriteRepository: ...
+
+    @property
+    def system(self) -> SystemStateRepository: ...
+
+    @property
+    def feedback(self) -> FeedbackRepository: ...
+
+    @property
+    def announcements(self) -> AnnouncementRepository: ...
+
+    async def connect(self) -> None: ...
+
+    async def close(self) -> None: ...
+
+    def transaction(self) -> AbstractAsyncContextManager[None]: ...
