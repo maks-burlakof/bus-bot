@@ -5,8 +5,9 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
   packages: write
-  actions: read
+  actions: write
 
 concurrency:
   group: release
@@ -82,16 +83,67 @@ jobs:
           path.write_text(text, encoding="utf-8")
           PY
           uv lock
-      - name: Commit, tag and push
+      - name: Open and merge release pull request
+        id: pr
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
+          branch="release/${TAG}-${GITHUB_RUN_ID}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "${branch}"
           git add pyproject.toml uv.lock
           git commit -m "chore: release ${TAG}"
-          git tag -a "${TAG}" -m "Release ${TAG}"
-          git push origin main --follow-tags
+          git push origin "${branch}"
+          pr_url=$(gh pr create \
+            --base main \
+            --head "${branch}" \
+            --title "chore: release ${TAG}" \
+            --body "Automated release ${TAG}.")
+          gh pr merge "${pr_url}" --squash
+          echo "url=${pr_url}" >> "$GITHUB_OUTPUT"
+          echo "branch=${branch}" >> "$GITHUB_OUTPUT"
+      - name: Resolve merge commit
+        id: merge
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ steps.pr.outputs.url }}
+        run: |
+          merge_sha=""
+          for _ in 1 2 3 4 5; do
+            merge_sha=$(gh pr view "${PR_URL}" --json mergeCommit --jq '.mergeCommit.oid // empty')
+            [ -n "${merge_sha}" ] && break
+            sleep 2
+          done
+          test -n "${merge_sha}"
+          echo "sha=${merge_sha}" >> "$GITHUB_OUTPUT"
+      - name: Verify merged commit in CI
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MERGE_SHA: ${{ steps.merge.outputs.sha }}
+        run: |
+          gh workflow run ci.yml --ref main
+          run_id=""
+          for _ in $(seq 1 30); do
+            run_id=$(gh run list --workflow=ci.yml --commit "${MERGE_SHA}" --json databaseId --jq '.[0].databaseId // empty')
+            [ -n "${run_id}" ] && break
+            sleep 5
+          done
+          test -n "${run_id}"
+          gh run watch "${run_id}" --exit-status
+      - name: Tag the merged commit
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          MERGE_SHA: ${{ steps.merge.outputs.sha }}
+        run: |
+          git fetch origin main
+          git tag -a "${TAG}" "${MERGE_SHA}" -m "Release ${TAG}"
+          git push origin "${TAG}"
+      - name: Delete the release branch
+        env:
+          BRANCH: ${{ steps.pr.outputs.branch }}
+        run: git push origin --delete "${BRANCH}" || true
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -100,10 +152,11 @@ jobs:
       - name: Retag the CI image
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
+          MERGE_SHA: ${{ steps.merge.outputs.sha }}
         run: |
           repo="${GITHUB_REPOSITORY,,}"
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
           docker buildx imagetools create \
             -t "ghcr.io/${repo}:${TAG}" \
             -t "ghcr.io/${repo}:latest" \
-            "ghcr.io/${repo}:sha-${GITHUB_SHA}"
+            "ghcr.io/${repo}:sha-${MERGE_SHA}"
