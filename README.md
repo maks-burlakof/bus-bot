@@ -224,6 +224,9 @@ The `release` environment can be protected with required reviewers in repository
 the rules apply to administrators. The release workflow therefore merges its version bump
 through a pull request instead of pushing to `main`.
 
+Pull requests are merged with **rebase**, never with merge commits, so `main` keeps a linear
+history. The automated release pull request follows the same rule.
+
 ## Transport API
 
 The adapter uses `https://route.by/api/search` and can fail over to

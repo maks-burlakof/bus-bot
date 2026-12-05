@@ -101,7 +101,7 @@ jobs:
             --head "${branch}" \
             --title "chore: release ${TAG}" \
             --body "Automated release ${TAG}.")
-          gh pr merge "${pr_url}" --squash
+          gh pr merge "${pr_url}" --rebase
           echo "url=${pr_url}" >> "$GITHUB_OUTPUT"
           echo "branch=${branch}" >> "$GITHUB_OUTPUT"
       - name: Resolve merge commit

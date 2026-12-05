@@ -28,13 +28,22 @@ async def _bot_username(session: aiohttp.ClientSession, token: str) -> str:
     return str(payload["result"]["username"])
 
 
-async def _wait_for_text(client: Any, bot: str, last_id: int, wait_seconds: float = 30.0) -> Any:
+async def _wait_for_text(
+    client: Any,
+    bot: str,
+    last_id: int,
+    wait_seconds: float = 30.0,
+    contains: str | None = None,
+) -> Any:
+    needle = contains.lower() if contains is not None else None
     loop = asyncio.get_running_loop()
     deadline = loop.time() + wait_seconds
     while loop.time() < deadline:
         messages = await client.get_messages(bot, limit=10)
         for message in reversed(messages):
             if message.out or not message.text or message.id <= last_id:
+                continue
+            if needle is not None and needle not in message.text.lower():
                 continue
             return message
         await asyncio.sleep(1)
@@ -134,9 +143,7 @@ async def _run() -> int:
 
                 last_id = await _last_message_id(client, bot)
                 await client.send_message(bot, code)
-                success_message = await _wait_for_text(client, bot, last_id)
-                if "регистрац" not in success_message.text.lower():
-                    raise AssertionError("registration confirmation is unexpected")
+                await _wait_for_text(client, bot, last_id, contains="регистрац")
             print("live smoke passed")
             return 0
         except Exception as error:
