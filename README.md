@@ -166,7 +166,8 @@ CI runs `pytest` with coverage and fails under 85%.
 ### Live Telegram smoke test
 
 `.github/workflows/live-smoke.yml` runs a real end-to-end registration flow against a
-dedicated test bot. It is manual or nightly and is skipped when secrets are absent.
+dedicated test bot. It runs nightly at 03:00 UTC and on demand; without the secrets it is
+skipped with a warning.
 Configure these repository secrets:
 
 | Secret | Description |
@@ -199,6 +200,9 @@ CI (`.github/workflows/ci.yml`) runs four jobs:
 4. `build` — Docker image; on `main` it is pushed to GHCR as
    `sha-<full-sha>` and `main`.
 
+CI runs on pull requests and on pushes to `main` only. A working-branch push is covered by
+its pull-request run, so each commit is checked once; superseded pull-request runs are cancelled.
+
 uv, pre-commit environments and Docker layers are cached with GitHub Actions caches.
 Dependabot groups all uv updates into one `chore:` pull request labelled `dependencies`;
 `CODEOWNERS` automatically requests review from `@maks-burlakof`.
@@ -209,12 +213,16 @@ The `Release` workflow is manual. It:
 - verifies that CI for the current commit is completed successfully;
 - finds the highest `vMAJOR.MINOR` tag, increments the minor part
   (`v3.0 → v3.1`) and refuses to reuse an existing tag;
-- bumps `pyproject.toml`, creates a release commit and an annotated tag;
-- creates a GitHub Release with generated notes;
+- bumps `pyproject.toml` and `uv.lock`, then opens and merges a release pull request;
+- runs CI on the merged commit, then tags it and creates a GitHub Release with generated notes;
 - retags the CI image by digest as `vX.Y` and `latest` with `docker buildx imagetools`,
   without rebuilding.
 
 The `release` environment can be protected with required reviewers in repository settings.
+
+`main` is protected: pull requests are required, force pushes and deletions are blocked, and
+the rules apply to administrators. The release workflow therefore merges its version bump
+through a pull request instead of pushing to `main`.
 
 ## Transport API
 
