@@ -171,11 +171,6 @@ async def send_approved_welcome(
     first_name: str | None = None,
 ) -> None:
     is_admin = chat_id == container.settings.admin_chat_id
-    await container.bot.send_message(
-        chat_id,
-        container.catalog.get("access_approved"),
-        disable_notification=True,
-    )
     with contextlib.suppress(TelegramAPIError):
         await container.bot.send_sticker(chat_id, container.catalog.get("start_new_user_sticker"))
     text = container.catalog.get("start_features")

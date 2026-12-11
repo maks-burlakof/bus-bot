@@ -16,7 +16,7 @@ from bus_bot.drivers.telegram.helpers import (
     safe_edit_callback,
     send_main_menu,
 )
-from bus_bot.drivers.telegram.keyboards import more_keyboard
+from bus_bot.drivers.telegram.keyboards import MAIN_MENU_BUTTON, more_keyboard
 from bus_bot.drivers.telegram.routers.admin import show_admin_panel
 from bus_bot.drivers.telegram.routers.notify import show_notify
 from bus_bot.drivers.telegram.routers.search import show_favorites, show_search
@@ -41,6 +41,12 @@ async def _send_more(target: Message | CallbackQuery, container: Container) -> N
         await safe_edit_callback(target, text, keyboard)
         return
     await target.answer(text, reply_markup=keyboard, parse_mode="Markdown")
+
+
+@router.message(F.text == MAIN_MENU_BUTTON, AllowedUserFilter())
+async def menu_button(message: Message, state: FSMContext, container: Container) -> None:
+    await state.clear()
+    await send_main_menu(message, container, edit=False)
 
 
 @router.message(F.text == "🔎 Найти рейс", AllowedUserFilter())

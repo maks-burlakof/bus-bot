@@ -34,6 +34,7 @@ from bus_bot.drivers.telegram.keyboards import (
     ACCESS_FEEDBACK_BUTTON,
     ACCESS_REQUEST_BUTTON,
     CANCEL_BUTTON,
+    MAIN_MENU_BUTTON,
 )
 from bus_bot.drivers.telegram.middleware import BannedUserMiddleware, ContextMiddleware
 from bus_bot.drivers.telegram.router import build_root_router
@@ -206,7 +207,8 @@ async def test_access_request_approved_flow(
     assert user is not None and user.is_active
     stored = await anonymous_container.db.access_requests.get(request.id)
     assert stored is not None and stored.status.value == "approved"
-    assert any("Аппрув" in text or "пустили" in text for text in _texts(bot_chat))
+    assert any("А вот и список" in text for text in _texts(bot_chat))
+    assert not any("Аппрув" in text for text in _texts(bot_chat))
 
 
 async def test_access_request_rejected_flow(
@@ -540,8 +542,8 @@ async def test_start_extra_commands(bot_user, bot_chat, app_container: Container
     assert any("дополнительные возможности" in text for text in _texts(bot_chat))
     await bot_user.send("/extra_admin")
     assert any("Пользователи" in text for text in _texts(bot_chat))
-    await bot_user.send("/settings")
-    assert any("Данные обновлены" in text for text in _texts(bot_chat))
+    await bot_user.send("/menu")
+    assert any("Главное меню" in text for text in _texts(bot_chat))
     await bot_user.send("/secret")
     assert any("по пиву" in text for text in _texts(bot_chat))
     await bot_user.send("/help")
@@ -611,6 +613,9 @@ async def test_ban_errors_and_admin_protection(bot_user, bot_chat, app_container
 async def test_menu_reply_buttons(bot_user, bot_chat, app_container: Container) -> None:
     await _seed_user(app_container, bot_user, bot_chat)
     await bot_user.send("/start")
+    before = len(_texts(bot_chat))
+    await bot_user.send(MAIN_MENU_BUTTON)
+    assert any("Главное меню" in text for text in _texts(bot_chat)[before:])
     await bot_user.send("⚙️ Ещё")
     assert any("Ещё" in text for text in _texts(bot_chat))
     await bot_user.send("⭐ Избранное")
