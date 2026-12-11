@@ -27,6 +27,7 @@ from bus_bot.drivers.telegram.formatters import (
     format_free_seats,
 )
 
+MAIN_MENU_BUTTON = "🏠 Меню"
 ACCESS_REQUEST_BUTTON = "🙋 Я кореш, запросить доступ"
 ACCESS_CODE_BUTTON = "🔑 Ввести пригласительный код"
 ACCESS_FEEDBACK_BUTTON = "✍️ Написать админу"
@@ -69,22 +70,25 @@ def access_request_keyboard(request_id: int) -> InlineKeyboardMarkup:
 
 def main_reply_keyboard(is_admin: bool) -> ReplyKeyboardMarkup:
     builder = ReplyKeyboardBuilder()
-    builder.button(text="🔎 Найти рейс")
-    builder.button(text="🔔 Напоминания")
+    builder.button(text=MAIN_MENU_BUTTON)
     builder.button(text="🚌 Мои маршрутки")
+    builder.button(text="🔔 Напоминания")
+    builder.button(text="🔎 Найти рейс")
     builder.button(text="⭐ Избранное")
     builder.button(text="⚙️ Ещё")
     if is_admin:
         builder.button(text="🛠 Админ")
-    builder.adjust(2, 2, 1, 1)
+        builder.adjust(1, 2, 2, 1, 1)
+    else:
+        builder.adjust(1, 2, 2, 1)
     return builder.as_markup(resize_keyboard=True)
 
 
 def main_menu_keyboard(is_admin: bool) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    builder.button(text="🔎 Найти рейс", callback_data=MenuCB(action="search"))
-    builder.button(text="🔔 Напоминания", callback_data=MenuCB(action="notify"))
     builder.button(text="🚌 Мои маршрутки", callback_data=MenuCB(action="track"))
+    builder.button(text="🔔 Напоминания", callback_data=MenuCB(action="notify"))
+    builder.button(text="🔎 Найти рейс", callback_data=MenuCB(action="search"))
     builder.button(text="⭐ Избранное", callback_data=MenuCB(action="favorites"))
     builder.button(text="⚙️ Ещё", callback_data=MenuCB(action="more"))
     if is_admin:

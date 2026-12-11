@@ -27,6 +27,7 @@ from bus_bot.drivers.telegram.keyboards import (
     ACCESS_FEEDBACK_BUTTON,
     ACCESS_REQUEST_BUTTON,
     CANCEL_BUTTON,
+    MAIN_MENU_BUTTON,
     access_reply_keyboard,
     access_request_keyboard,
     admin_keyboard,
@@ -83,10 +84,26 @@ def _track() -> TrackedRide:
 
 
 def test_main_keyboards() -> None:
-    assert main_reply_keyboard(False).keyboard
-    assert main_reply_keyboard(True).keyboard
-    assert main_menu_keyboard(False).inline_keyboard
-    assert main_menu_keyboard(True).inline_keyboard
+    regular = main_reply_keyboard(False)
+    admin = main_reply_keyboard(True)
+    regular_buttons = [button.text for row in regular.keyboard for button in row]
+    admin_buttons = [button.text for row in admin.keyboard for button in row]
+    expected_regular = [
+        MAIN_MENU_BUTTON,
+        "🚌 Мои маршрутки",
+        "🔔 Напоминания",
+        "🔎 Найти рейс",
+        "⭐ Избранное",
+        "⚙️ Ещё",
+    ]
+    assert regular_buttons == expected_regular
+    assert admin_buttons == [*expected_regular, "🛠 Админ"]
+    assert len(regular.keyboard[0]) == 1
+    assert len(admin.keyboard[0]) == 1
+    inline_regular = [button.text for row in main_menu_keyboard(False).inline_keyboard for button in row]
+    inline_admin = [button.text for row in main_menu_keyboard(True).inline_keyboard for button in row]
+    assert inline_regular == expected_regular[1:]
+    assert inline_admin == [*expected_regular[1:], "🛠 Админ"]
 
 
 def test_calendar_keyboards() -> None:

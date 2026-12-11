@@ -1,11 +1,13 @@
 import asyncio
+import contextlib
 from time import perf_counter
 
 import structlog
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
+from aiogram.exceptions import TelegramAPIError
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.types import ErrorEvent
+from aiogram.types import BotCommandScopeChat, ErrorEvent
 
 from bus_bot.adapters.clock import SystemClock
 from bus_bot.adapters.db.factory import build_database
@@ -159,6 +161,10 @@ class Container:
             )
         await self.db.connect()
         await self.initialize_system()
+        with contextlib.suppress(TelegramAPIError):
+            await self.bot.delete_my_commands(
+                scope=BotCommandScopeChat(chat_id=self.settings.admin_chat_id),
+            )
         return report
 
     async def shutdown(self) -> None:

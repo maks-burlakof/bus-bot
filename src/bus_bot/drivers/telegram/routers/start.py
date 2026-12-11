@@ -8,7 +8,7 @@ from aiogram import F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
-from aiogram.types import BotCommand, BotCommandScopeChat, Message
+from aiogram.types import Message
 
 from bus_bot import __version__
 from bus_bot.domain.models import User, UserRole
@@ -168,6 +168,18 @@ async def start(message: Message, state: FSMContext, container: Container) -> No
     await send_main_menu(message, container, edit=False)
 
 
+@router.message(Command("menu"), AllowedUserFilter())
+async def menu_command(message: Message, state: FSMContext, container: Container) -> None:
+    await state.clear()
+    is_admin = message.chat.id == container.settings.admin_chat_id
+    await message.answer(
+        container.catalog.get("menu_restored"),
+        reply_markup=main_reply_keyboard(is_admin),
+        disable_notification=True,
+    )
+    await send_main_menu(message, container, edit=False)
+
+
 @router.message(F.text == ACCESS_REQUEST_BUTTON)
 async def request_access(message: Message, state: FSMContext, container: Container) -> None:
     profile = profile_from_message(message)
@@ -311,36 +323,6 @@ async def extra(message: Message, container: Container) -> None:
 @router.message(Command("extra_admin"), AdminFilter())
 async def extra_admin(message: Message, container: Container) -> None:
     await message.answer(container.catalog.get("extra_admin"), parse_mode="HTML", disable_notification=True)
-
-
-@router.message(Command("settings"), AdminFilter())
-async def settings(message: Message, container: Container) -> None:
-    commands = [
-        BotCommand(command="start", description="Главное меню"),
-        BotCommand(command="register", description="Регистрация"),
-        BotCommand(command="settings", description="Обновить настройки"),
-        BotCommand(command="extra", description="Дополнительно"),
-        BotCommand(command="extra_admin", description="Администрирование"),
-        BotCommand(command="description", description="Описание проекта"),
-        BotCommand(command="faq", description="Частые вопросы"),
-        BotCommand(command="feedback", description="Обратная связь"),
-        BotCommand(command="announcement", description="Объявление"),
-        BotCommand(command="users", description="Пользователи"),
-        BotCommand(command="ban", description="Забанить"),
-        BotCommand(command="access_requests", description="Заявки на доступ"),
-        BotCommand(command="db", description="База данных"),
-        BotCommand(command="invite_codes", description="Пригласительные коды"),
-        BotCommand(command="invite_codes_create", description="Создать коды"),
-        BotCommand(command="invite_codes_prune", description="Пересоздать коды"),
-        BotCommand(command="logs", description="Логи"),
-        BotCommand(command="system", description="Система"),
-        BotCommand(command="exit", description="Выключение"),
-    ]
-    await container.bot.set_my_commands(
-        commands,
-        scope=BotCommandScopeChat(chat_id=container.settings.admin_chat_id),
-    )
-    await message.answer(container.catalog.get("updated"), disable_notification=True)
 
 
 @router.message(Command("secret"))
