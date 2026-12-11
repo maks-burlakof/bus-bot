@@ -17,6 +17,7 @@ from bus_bot.drivers.telegram.helpers import (
     callback_chat_id,
     callback_message,
     ensure_admin_callback,
+    format_access_request,
     format_database_view,
     format_system_status,
     format_users_list,
@@ -25,6 +26,7 @@ from bus_bot.drivers.telegram.helpers import (
     send_main_menu,
 )
 from bus_bot.drivers.telegram.keyboards import (
+    access_request_keyboard,
     admin_keyboard,
     confirm_keyboard,
     system_keyboard,
@@ -63,21 +65,65 @@ async def _show_db(chat_id: int, container: Container, include_inactive: bool) -
 
 async def _show_invites(target: Message | CallbackQuery, container: Container) -> None:
     codes = await container.list_invite_codes()
-    text = container.catalog.get("invite_codes_list")
-    text += "\n".join(f"`{item.code}`" for item in codes)
-    if isinstance(target, CallbackQuery):
-        await safe_edit_callback(target, text, parse_mode="MarkdownV2")
+    if not codes:
+        text = container.catalog.get("invite_codes_empty")
     else:
-        await target.answer(text, parse_mode="MarkdownV2")
+        text = container.catalog.get("invite_codes_list")
+        text += "\n".join(f"<code>{item.code}</code>" for item in codes)
+    if isinstance(target, CallbackQuery):
+        await safe_edit_callback(target, text, parse_mode="HTML")
+    else:
+        await target.answer(text, parse_mode="HTML")
 
 
-async def _create_invites(chat_id: int, container: Container) -> None:
-    await container.generate_invite_codes(container.settings.admin_chat_id)
-    await container.bot.send_message(chat_id, container.catalog.get("invite_codes_created"))
-    available = await container.list_invite_codes()
+async def _show_access_requests(target: Message | CallbackQuery, container: Container) -> None:
+    chat_id = target.chat.id if isinstance(target, Message) else callback_chat_id(target)
+    requests = await container.db.access_requests.list_pending()
+    if not requests:
+        await container.bot.send_message(chat_id, container.catalog.get("access_requests_none"))
+        return
+    await container.bot.send_message(
+        chat_id,
+        container.catalog.get("access_requests_header"),
+        parse_mode="HTML",
+    )
+    for request in requests:
+        user = await container.get_user(request.user_id)
+        await container.bot.send_message(
+            chat_id,
+            format_access_request(request, user, container.catalog),
+            reply_markup=access_request_keyboard(request.id),
+        )
+
+
+async def _create_invites(
+    chat_id: int,
+    container: Container,
+    *,
+    count: int = 10,
+    prune: bool = False,
+) -> None:
+    codes = await container.generate_invite_codes(
+        container.settings.admin_chat_id,
+        count=count,
+        prune=prune,
+    )
+    key = "invite_codes_pruned" if prune else "invite_codes_created"
+    await container.bot.send_message(chat_id, container.catalog.get(key) % len(codes))
     text = container.catalog.get("invite_codes_list")
-    text += "\n".join(f"`{item.code}`" for item in available)
-    await container.bot.send_message(chat_id, text, parse_mode="MarkdownV2")
+    text += "\n".join(f"<code>{code}</code>" for code in codes)
+    await container.bot.send_message(chat_id, text, parse_mode="HTML")
+
+
+def _count_from_command(message: Message, default: int = 10) -> int:
+    parts = (message.text or "").split()
+    if len(parts) < 2:
+        return default
+    try:
+        value = int(parts[1])
+    except ValueError:
+        return default
+    return value if 1 <= value <= 100 else default
 
 
 async def _show_system(target: Message | CallbackQuery, container: Container) -> None:
@@ -177,6 +223,11 @@ async def users_command(message: Message, container: Container) -> None:
     await _show_users(message.chat.id, container)
 
 
+@router.message(Command("access_requests"), AdminFilter())
+async def access_requests_command(message: Message, container: Container) -> None:
+    await _show_access_requests(message, container)
+
+
 @router.message(Command("db"), AdminFilter())
 async def db_command(message: Message, container: Container) -> None:
     text = message.text or ""
@@ -191,7 +242,12 @@ async def invite_codes_command(message: Message, container: Container) -> None:
 
 @router.message(Command("invite_codes_create"), AdminFilter())
 async def invite_codes_create_command(message: Message, container: Container) -> None:
-    await _create_invites(message.chat.id, container)
+    await _create_invites(message.chat.id, container, count=_count_from_command(message))
+
+
+@router.message(Command("invite_codes_prune"), AdminFilter())
+async def invite_codes_prune_command(message: Message, container: Container) -> None:
+    await _create_invites(message.chat.id, container, count=_count_from_command(message), prune=True)
 
 
 @router.message(Command("logs"), AdminFilter())
@@ -238,7 +294,14 @@ async def ban_user_id(message: Message, state: FSMContext, container: Container)
     users = await container.list_users()
     for user in users:
         if user.user_id == user_id:
-            await container.ban_user(user_id)
+            banned = await container.ban_user(
+                user_id,
+                banned_by=message.from_user.id if message.from_user else None,
+            )
+            if banned is None:
+                await message.answer(container.catalog.get("ban_admin_protected"))
+                await state.clear()
+                return
             username = f"@{user.username}" if user.username else " "
             await message.answer(container.catalog.get("ban_user_banned") % username)
             await state.clear()
@@ -269,6 +332,9 @@ async def announcement_confirm(message: Message, state: FSMContext, container: C
     text = str(data.get("announcement_text", ""))
     if (message.text or "").strip().casefold() == "отправить":
         await state.clear()
+        if not text:
+            await message.answer(container.catalog.get("no_records"))
+            return
         await complete_announcement(message.chat.id, text, container)
         return
     await state.clear()
@@ -304,6 +370,10 @@ async def admin_callback(
         await callback.answer()
         await _ban_start(callback, container, state)
         return
+    if action == "access":
+        await callback.answer()
+        await _show_access_requests(callback, container)
+        return
     if action == "invites":
         await callback.answer()
         await _show_invites(callback, container)
@@ -311,6 +381,10 @@ async def admin_callback(
     if action == "invites_create":
         await callback.answer()
         await _create_invites(chat_id, container)
+        return
+    if action == "invites_prune":
+        await callback.answer()
+        await _create_invites(chat_id, container, prune=True)
         return
     if action in {"db", "db_full"}:
         await callback.answer()

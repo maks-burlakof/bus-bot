@@ -35,6 +35,9 @@ class FakeContainer:
     async def is_user_active(self, user_id: int) -> bool:
         return self._active
 
+    async def get_user(self, user_id: int) -> None:
+        return None
+
 
 def _message(chat_id: int = 1, user_id: int = 1) -> Message:
     return Message(
@@ -73,12 +76,12 @@ async def test_allowed_user_filter() -> None:
     container = FakeContainer(active=True)
     assert await AllowedUserFilter()(_message(), container) is True
 
-    container = FakeContainer(active=False)
+    container = FakeContainer(active=False, admin_id=999)
     assert await AllowedUserFilter()(_message(), container) is False
     assert container.bot.messages
     assert not container.bot.stickers
 
-    container = FakeContainer(active=False)
+    container = FakeContainer(active=False, admin_id=999)
     assert await AllowedUserFilter(for_start=True)(_message(), container) is False
     assert container.bot.stickers
     assert container.bot.messages

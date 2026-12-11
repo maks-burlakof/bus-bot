@@ -10,6 +10,25 @@ from aiogram.types import TelegramObject
 logger = structlog.get_logger(__name__)
 
 
+class BannedUserMiddleware(BaseMiddleware):
+    async def __call__(
+        self,
+        handler: Any,
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        user = data.get("event_from_user")
+        container = data.get("container")
+        if user is None or container is None:
+            return await handler(event, data)
+        if user.id == container.settings.admin_chat_id:
+            return await handler(event, data)
+        if await container.db.banned_users.get(user.id) is not None:
+            logger.info("update.ignored_banned", user_id=user.id)
+            return None
+        return await handler(event, data)
+
+
 class ContextMiddleware(BaseMiddleware):
     async def __call__(
         self,

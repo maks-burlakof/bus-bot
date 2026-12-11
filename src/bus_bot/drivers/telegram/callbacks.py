@@ -55,6 +55,11 @@ class AdminCB(CallbackData, prefix="admin"):
     action: str
 
 
+class AccessCB(CallbackData, prefix="access"):
+    action: str
+    request_id: int
+
+
 class ConfirmCB(CallbackData, prefix="confirm"):
     flow: str
     action: str

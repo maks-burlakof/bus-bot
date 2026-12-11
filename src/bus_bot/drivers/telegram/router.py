@@ -3,6 +3,7 @@ from __future__ import annotations
 from aiogram import Router
 
 from bus_bot.drivers.telegram.routers import (
+    access,
     admin,
     calendar,
     cities,
@@ -19,6 +20,7 @@ from bus_bot.drivers.telegram.routers import (
 def build_root_router() -> Router:
     root = Router(name="root")
     root.include_router(start.router)
+    root.include_router(access.router)
     root.include_router(menu.router)
     root.include_router(calendar.router)
     root.include_router(cities.router)

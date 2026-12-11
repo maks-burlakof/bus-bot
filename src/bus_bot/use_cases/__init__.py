@@ -1,3 +1,12 @@
+from bus_bot.use_cases.access import (
+    ACCESS_REQUEST_COOLDOWN,
+    AccessDecision,
+    AccessDecisionOutcome,
+    AccessRequestOutcome,
+    AccessRequestResult,
+    RequestAccessUseCase,
+    ResolveAccessRequestUseCase,
+)
 from bus_bot.use_cases.announcements import AnnouncementOutcome, SendAnnouncementUseCase
 from bus_bot.use_cases.database_view import GetDatabaseViewUseCase, UserDatabaseView
 from bus_bot.use_cases.feedback import FeedbackOutcome, FeedbackResult, SubmitFeedbackUseCase
@@ -74,6 +83,11 @@ from bus_bot.use_cases.users import (
 )
 
 __all__ = [
+    "ACCESS_REQUEST_COOLDOWN",
+    "AccessDecision",
+    "AccessDecisionOutcome",
+    "AccessRequestOutcome",
+    "AccessRequestResult",
     "AddFavoriteOutcome",
     "AddFavoriteResult",
     "AddFavoriteUseCase",
@@ -124,6 +138,8 @@ __all__ = [
     "RemoveNotifyDateUseCase",
     "RemoveTrackOutcome",
     "RemoveTrackedRideUseCase",
+    "RequestAccessUseCase",
+    "ResolveAccessRequestUseCase",
     "SearchOutcome",
     "SearchRidesUseCase",
     "SendAnnouncementUseCase",

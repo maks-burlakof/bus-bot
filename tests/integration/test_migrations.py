@@ -82,7 +82,7 @@ def _create_legacy_db(path: Path) -> None:
 async def test_fresh_database_migration(tmp_path: Path) -> None:
     path = tmp_path / "fresh.db"
     report = await run_migrations(path)
-    assert report.applied == [1, 2]
+    assert report.applied == [1, 2, 3]
     assert report.imported_users == 0
     connection = sqlite3.connect(path)
     try:
@@ -94,12 +94,14 @@ async def test_fresh_database_migration(tmp_path: Path) -> None:
             "search_history",
             "favorite_routes",
             "invite_codes",
+            "access_requests",
+            "banned_users",
             "system_state",
             "feedback_messages",
             "announcements",
             "schema_migrations",
         } <= tables
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 3
     finally:
         connection.close()
 
@@ -111,7 +113,7 @@ async def test_legacy_database_import(tmp_path: Path) -> None:
     path = tmp_path / "legacy.db"
     _create_legacy_db(path)
     report = await run_migrations(path, "Europe/Minsk")
-    assert report.applied == [1, 2]
+    assert report.applied == [1, 2, 3]
     assert report.backup_path is not None and report.backup_path.exists()
     assert report.imported_users == 2
     assert report.imported_notify == 1

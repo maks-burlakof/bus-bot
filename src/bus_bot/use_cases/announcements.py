@@ -21,7 +21,7 @@ class SendAnnouncementUseCase:
 
     async def __call__(self, text: str, created_by: int | None) -> AnnouncementOutcome:
         announcement = await self._db.announcements.create(text, created_by, self._clock.now())
-        users = await self._db.users.list_all()
+        users = await self._db.users.list_active()
         sent = 0
         failed = 0
         for user in users:

@@ -19,12 +19,14 @@ dependencies = [
     "python-dotenv>=1.2,<2",
     "structlog>=26,<27",
     "tzdata>=2026.6",
+    "pymongo>=4.15,<5",
 ]
 
 [project.scripts]
 bus-bot = "bus_bot.__main__:main"
 bus-bot-reminder = "bus_bot.workers.reminder:main"
 bus-bot-migrate = "bus_bot.tools.migrate:main"
+bus-bot-invite-codes = "bus_bot.tools.invite_codes:main"
 
 [dependency-groups]
 dev = [
@@ -109,6 +111,7 @@ omit = [
     "src/bus_bot/bootstrap.py",
     "src/bus_bot/healthcheck.py",
     "src/bus_bot/config/logging.py",
+    "src/bus_bot/adapters/db/mongodb.py",
     "src/bus_bot/ports/*",
 ]
 

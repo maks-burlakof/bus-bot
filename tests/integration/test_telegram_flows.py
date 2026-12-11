@@ -9,7 +9,7 @@ import pytest_asyncio
 import structlog
 from aiogram import Dispatcher
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.test import detach_router
+from aiogram.test import Blueprint, default_blueprint, detach_router
 
 from bus_bot.adapters.db.migrations import run_migrations
 from bus_bot.adapters.db.sqlite import SqliteDatabase
@@ -18,6 +18,7 @@ from bus_bot.bootstrap import Container
 from bus_bot.config.settings import Settings
 from bus_bot.domain.models import TelegramProfile, UserRole
 from bus_bot.drivers.telegram.callbacks import (
+    AccessCB,
     AdminCB,
     CalendarCB,
     CityCB,
@@ -28,9 +29,16 @@ from bus_bot.drivers.telegram.callbacks import (
     TimeCB,
     TrackCB,
 )
-from bus_bot.drivers.telegram.middleware import ContextMiddleware
+from bus_bot.drivers.telegram.keyboards import (
+    ACCESS_CODE_BUTTON,
+    ACCESS_FEEDBACK_BUTTON,
+    ACCESS_REQUEST_BUTTON,
+    CANCEL_BUTTON,
+)
+from bus_bot.drivers.telegram.middleware import BannedUserMiddleware, ContextMiddleware
 from bus_bot.drivers.telegram.router import build_root_router
 from bus_bot.drivers.telegram.routers import (
+    access,
     admin,
     calendar,
     cities,
@@ -43,15 +51,25 @@ from bus_bot.drivers.telegram.routers import (
     track,
 )
 from bus_bot.drivers.telegram.texts import MessageCatalog
-from tests.fakes import FakeRideProvider, FixedClock, make_ride
+from tests.fakes import FakeRideProvider, FixedClock, make_profile, make_ride
+
+
+@pytest.fixture
+def bot_blueprint() -> Blueprint:
+    blueprint = default_blueprint()
+    admin = blueprint.add_user(first_name="Admin", username="admin", id=999999)
+    blueprint.add_private_chat(admin)
+    return blueprint
 
 
 @pytest.fixture
 def bot_dispatcher() -> Dispatcher:
-    for module in (admin, calendar, cities, confirm, fallback, menu, notify, search, start, track):
+    for module in (access, admin, calendar, cities, confirm, fallback, menu, notify, search, start, track):
         detach_router(module.router)
     dispatcher = Dispatcher(storage=MemoryStorage())
     dispatcher.update.outer_middleware(ContextMiddleware())
+    dispatcher.message.outer_middleware(BannedUserMiddleware())
+    dispatcher.callback_query.outer_middleware(BannedUserMiddleware())
     dispatcher.include_router(build_root_router())
     return dispatcher
 
@@ -99,6 +117,46 @@ async def app_container(
     await database.close()
 
 
+@pytest_asyncio.fixture
+async def anonymous_container(
+    tmp_path,
+    bot_env,
+    bot_dispatcher,
+) -> AsyncIterator[Container]:
+    settings = Settings(
+        bot_token="42:TEST",
+        admin_chat_id=999999,
+        database_path=tmp_path / "anonymous.db",
+        log_dir=tmp_path / "logs",
+        environment="test",
+        auto_migrate=False,
+        scheduler_enabled=False,
+    )
+    await run_migrations(settings.database_path)
+    database = SqliteDatabase(settings.database_path)
+    await database.connect()
+    catalog = MessageCatalog(random.Random(0))
+    notifier = AiogramNotifier(
+        bot_env.bot,
+        catalog,
+        admin_chat_id=settings.admin_chat_id,
+        logger=structlog.get_logger("test"),
+    )
+    container = Container(
+        settings,
+        clock=FixedClock(),
+        db=database,
+        provider=FakeRideProvider(),
+        notifier=notifier,
+        catalog=catalog,
+        bot=bot_env.bot,
+        dispatcher=bot_dispatcher,
+    )
+    bot_dispatcher["container"] = container
+    yield container
+    await database.close()
+
+
 async def _seed_user(container: Container, bot_user, bot_chat) -> TelegramProfile:
     profile = TelegramProfile(
         user_id=bot_user.user.id,
@@ -120,17 +178,155 @@ def _texts(bot_chat) -> list[str]:
     return [message.text for message in bot_chat.messages if message.text]
 
 
-async def test_anonymous_start(bot_user, bot_chat, app_container: Container) -> None:
+async def test_anonymous_start(bot_user, bot_chat, anonymous_container: Container) -> None:
     await bot_user.send("/start")
     texts = _texts(bot_chat)
-    assert any("зарегистрироваться" in text for text in texts)
+    assert any("пускаю" in text for text in texts)
+    user = await anonymous_container.db.users.get(bot_user.user.id)
+    assert user is not None and not user.is_active
 
 
-async def test_registration_flow(bot_user, bot_chat, app_container: Container) -> None:
-    await app_container.db.invites.create_many(
+async def test_access_request_approved_flow(
+    bot_user,
+    bot_chat,
+    bot_env,
+    anonymous_container: Container,
+) -> None:
+    await bot_user.send("/start")
+    await bot_user.send(ACCESS_REQUEST_BUTTON)
+    user_id = bot_user.user.id
+    request = await anonymous_container.db.access_requests.get_pending(user_id)
+    assert request is not None
+    admin_chat = bot_env.chat(999999)
+    assert any("просит доступ" in text for text in _texts(admin_chat))
+
+    admin = bot_env.user(999999).in_(999999)
+    await admin.click(AccessCB(action="approve", request_id=request.id).pack())
+    user = await anonymous_container.db.users.get(user_id)
+    assert user is not None and user.is_active
+    stored = await anonymous_container.db.access_requests.get(request.id)
+    assert stored is not None and stored.status.value == "approved"
+    assert any("Аппрув" in text or "пустили" in text for text in _texts(bot_chat))
+
+
+async def test_access_request_rejected_flow(
+    bot_user,
+    bot_chat,
+    bot_env,
+    anonymous_container: Container,
+) -> None:
+    await bot_user.send(ACCESS_REQUEST_BUTTON)
+    user_id = bot_user.user.id
+    request = await anonymous_container.db.access_requests.get_pending(user_id)
+    assert request is not None
+    admin = bot_env.user(999999).in_(999999)
+    await admin.click(AccessCB(action="reject", request_id=request.id).pack())
+    user = await anonymous_container.db.users.get(user_id)
+    assert user is not None and not user.is_active
+    stored = await anonymous_container.db.access_requests.get(request.id)
+    assert stored is not None and stored.status.value == "rejected"
+    assert any("не пустил" in text or "без доступа" in text for text in _texts(bot_chat))
+
+
+async def test_access_request_banned_flow(
+    bot_user,
+    bot_chat,
+    bot_env,
+    anonymous_container: Container,
+) -> None:
+    await bot_user.send(ACCESS_REQUEST_BUTTON)
+    user_id = bot_user.user.id
+    request = await anonymous_container.db.access_requests.get_pending(user_id)
+    assert request is not None
+    admin = bot_env.user(999999).in_(999999)
+    await admin.click(AccessCB(action="ban", request_id=request.id).pack())
+    assert await anonymous_container.db.banned_users.get(user_id) is not None
+
+    before = len(_texts(bot_chat))
+    await bot_user.send("/start")
+    assert len(_texts(bot_chat)) == before + 1
+    assert not any("пускаю" in text for text in _texts(bot_chat))
+
+
+async def test_code_entry_cancel_returns_to_access_screen(
+    bot_user,
+    bot_chat,
+    anonymous_container: Container,
+) -> None:
+    await bot_user.send("/start")
+    await bot_user.send(ACCESS_CODE_BUTTON)
+    assert any("пригласительный код" in text for text in _texts(bot_chat))
+    await bot_user.send(CANCEL_BUTTON)
+    assert any("вернулись" in text for text in _texts(bot_chat))
+    user = await anonymous_container.db.users.get(bot_user.user.id)
+    assert user is not None and not user.is_active
+
+
+async def test_feedback_from_access_screen(
+    bot_user,
+    bot_chat,
+    anonymous_container: Container,
+) -> None:
+    await bot_user.send(ACCESS_FEEDBACK_BUTTON)
+    assert any("придумай" in text for text in _texts(bot_chat))
+    await bot_user.send("Пустите, я свой")
+    await bot_user.click(ConfirmCB(flow="feedback", action="yes").pack())
+    assert any("Готово" in text for text in _texts(bot_chat))
+    feedback = await anonymous_container.db.feedback.list_recent(10)
+    assert feedback and feedback[0].text == "Пустите, я свой"
+
+
+async def test_feedback_cancel_from_access_screen(
+    bot_user,
+    bot_chat,
+    anonymous_container: Container,
+) -> None:
+    await bot_user.send(ACCESS_FEEDBACK_BUTTON)
+    await bot_user.send(CANCEL_BUTTON)
+    assert any("вернулись" in text for text in _texts(bot_chat))
+
+
+async def test_cancel_command_for_anonymous(
+    bot_user,
+    bot_chat,
+    anonymous_container: Container,
+) -> None:
+    await bot_user.send("/cancel")
+    assert any("пускаю" in text for text in _texts(bot_chat))
+
+
+async def test_access_request_pending_and_cooldown(
+    bot_user,
+    bot_chat,
+    bot_env,
+    anonymous_container: Container,
+) -> None:
+    await bot_user.send(ACCESS_REQUEST_BUTTON)
+    await bot_user.send(ACCESS_REQUEST_BUTTON)
+    assert any("уже" in text for text in _texts(bot_chat))
+    request = await anonymous_container.db.access_requests.get_pending(bot_user.user.id)
+    assert request is not None
+    admin = bot_env.user(999999).in_(999999)
+    await admin.click(AccessCB(action="reject", request_id=request.id).pack())
+    await bot_user.send(ACCESS_REQUEST_BUTTON)
+    assert any("мин" in text for text in _texts(bot_chat))
+
+
+async def test_access_buttons_for_active_user(bot_user, bot_chat, app_container: Container) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    await bot_user.send("/register")
+    assert any("уже зарегистрирован" in text for text in _texts(bot_chat))
+    await bot_user.send(ACCESS_CODE_BUTTON)
+    assert any("уже зарегистрирован" in text for text in _texts(bot_chat))
+    await bot_user.send(ACCESS_REQUEST_BUTTON)
+    assert any("Главное меню" in text for text in _texts(bot_chat))
+
+
+async def test_registration_flow(bot_user, bot_chat, anonymous_container: Container) -> None:
+    await anonymous_container.db.invites.create_many(
         ["FLOWCODE123"],
         created_by=None,
-        now=app_container.clock.now(),
+        now=anonymous_container.clock.now(),
     )
     await bot_user.send("/register")
     assert any("пригласительный код" in text for text in _texts(bot_chat))
@@ -139,7 +335,7 @@ async def test_registration_flow(bot_user, bot_chat, app_container: Container) -
     texts = _texts(bot_chat)
     assert any("успешной регистрацией" in text for text in texts)
     assert any("А вот и список" in text for text in texts)
-    user = await app_container.db.users.get(bot_user.user.id)
+    user = await anonymous_container.db.users.get(bot_user.user.id)
     assert user is not None and user.is_active
 
 
@@ -206,7 +402,7 @@ async def test_start_existing_user(bot_user, bot_chat, app_container: Container)
     assert any("Главное меню" in text for text in texts)
 
 
-async def test_registration_invalid_code(bot_user, bot_chat, app_container: Container) -> None:
+async def test_registration_invalid_code(bot_user, bot_chat, anonymous_container: Container) -> None:
     await bot_user.send("/register")
     await bot_user.send("WRONGCODE")
     assert any("Код неверный" in text or "Код не подходит" in text for text in _texts(bot_chat))
@@ -311,8 +507,12 @@ async def test_admin_flow(bot_user, bot_chat, app_container: Container) -> None:
     assert any("Администрирование" in text for text in _texts(bot_chat))
     await bot_user.click(AdminCB(action="users").pack())
     assert any("Зарегистрированные пользователи" in text for text in _texts(bot_chat))
+    await bot_user.click(AdminCB(action="access").pack())
+    assert any("Новых заявок" in text for text in _texts(bot_chat))
     await bot_user.click(AdminCB(action="invites_create").pack())
     assert any("пригласительных кодов" in text for text in _texts(bot_chat))
+    await bot_user.click(AdminCB(action="invites_prune").pack())
+    assert any("архив" in text for text in _texts(bot_chat))
     await bot_user.click(AdminCB(action="system").pack())
     assert any("Система" in text for text in _texts(bot_chat))
     await bot_user.send("/admin")
@@ -355,19 +555,57 @@ async def test_admin_commands(bot_user, bot_chat, app_container: Container) -> N
     await _seed_user(app_container, bot_user, bot_chat)
     checks = [
         ("/users", "Зарегистрированные пользователи"),
+        ("/access_requests", "Новых заявок"),
         ("/db", "База данных"),
         ("/db -f", "полностью"),
         ("/invite_codes", "пригласительные"),
         ("/invite_codes_create", "сгенерированы"),
+        ("/invite_codes_prune 3", "архив"),
         ("/system", "Система"),
     ]
     for command, marker in checks:
         await bot_user.send(command)
-        assert any(marker in text for text in _texts(bot_chat)), command
+        assert any(marker.lower() in text.lower() for text in _texts(bot_chat)), command
+    victim = make_profile(user_id=777777, username="victim")
+    await app_container.db.users.create(
+        victim,
+        role=UserRole.USER,
+        timezone="Europe/Minsk",
+        now=app_container.clock.now(),
+    )
+    await bot_user.send("/ban")
+    await bot_user.send(str(victim.user_id))
+    user = await app_container.db.users.get(victim.user_id)
+    assert user is not None and not user.is_active
+    assert await app_container.db.banned_users.get(victim.user_id) is not None
+
+
+async def test_admin_extra_callbacks(bot_user, bot_chat, app_container: Container) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    await bot_user.send("/admin")
+    await bot_user.click(AdminCB(action="invites").pack())
+    assert any("пригласительные" in text.lower() for text in _texts(bot_chat))
+    await bot_user.send("/admin")
+    await bot_user.click(AdminCB(action="announcement").pack())
+    await bot_user.send("Текст объявления")
+    await bot_user.send("Отправить")
+    assert any("Объявление отправлено" in text for text in _texts(bot_chat))
+    await bot_user.click(MenuCB(action="menu").pack())
+    assert any("Главное меню" in text for text in _texts(bot_chat))
+    await bot_user.send("/admin")
+    await bot_user.click(AdminCB(action="exit").pack())
+    await bot_user.send("нет")
+    assert any(marker in text.lower() for text in _texts(bot_chat) for marker in ("отмен", "ладно", "отбой"))
+
+
+async def test_ban_errors_and_admin_protection(bot_user, bot_chat, app_container: Container) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    await bot_user.send("/ban")
+    await bot_user.send("не число")
+    assert any("целое число" in text for text in _texts(bot_chat))
     await bot_user.send("/ban")
     await bot_user.send(str(bot_user.user.id))
-    user = await app_container.db.users.get(bot_user.user.id)
-    assert user is not None and not user.is_active
+    assert any("броня" in text for text in _texts(bot_chat))
 
 
 async def test_menu_reply_buttons(bot_user, bot_chat, app_container: Container) -> None:

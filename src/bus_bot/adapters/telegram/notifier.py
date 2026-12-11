@@ -6,7 +6,7 @@ from aiogram.exceptions import TelegramAPIError
 
 from bus_bot.domain.models import TrackedRide, User
 from bus_bot.drivers.telegram.formatters import format_notify_notification, format_track_notification
-from bus_bot.drivers.telegram.keyboards import buy_ticket_reminder_keyboard
+from bus_bot.drivers.telegram.keyboards import access_request_keyboard, buy_ticket_reminder_keyboard
 from bus_bot.drivers.telegram.texts import MessageCatalog
 from bus_bot.ports.notifier import DeliveryResult
 
@@ -67,6 +67,19 @@ class AiogramNotifier:
     async def send_feedback_to_admin(self, user: User, text: str) -> DeliveryResult:
         message = "#info:" + self._catalog.get("feedback_admin") % (user.display_name, text)
         return await self._send(self._admin_chat_id, message)
+
+    async def send_access_request(self, user: User, request_id: int) -> DeliveryResult:
+        username = f"@{user.username}" if user.username else "—"
+        message = self._catalog.get("access_admin_request") % (
+            user.display_name,
+            user.user_id,
+            username,
+        )
+        return await self._send(
+            self._admin_chat_id,
+            message,
+            reply_markup=access_request_keyboard(request_id),
+        )
 
     async def send_admin_message(self, text: str) -> DeliveryResult:
         return await self._send(self._admin_chat_id, text)
