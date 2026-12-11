@@ -333,7 +333,7 @@ def track_keyboard(views: list[TrackedRideView]) -> InlineKeyboardMarkup:
     for view in views:
         builder.row(
             InlineKeyboardButton(
-                text=f"🔄 {format_date_short(view.ride.travel_date)}",
+                text=f"🔄 {format_date_short(view.ride.travel_date)} {view.ride.departure_time.strftime('%H:%M')}",
                 callback_data=TrackCB(action="check", track_id=view.ride.id).pack(),
             ),
             InlineKeyboardButton(

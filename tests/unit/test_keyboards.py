@@ -113,7 +113,9 @@ def test_ride_keyboards() -> None:
 
 def test_list_keyboards() -> None:
     assert notify_keyboard([_subscription()]).inline_keyboard
-    assert track_keyboard([TrackedRideView(_track(), 2)]).inline_keyboard
+    tracks = track_keyboard([TrackedRideView(_track(), 2)])
+    assert tracks.inline_keyboard
+    assert "04:30" in tracks.inline_keyboard[0][0].text
     favorite = FavoriteRoute(
         id=1,
         user_id=1001,
