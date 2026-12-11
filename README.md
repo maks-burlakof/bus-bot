@@ -10,8 +10,8 @@
 
 Telegram bot for [route.by](https://route.by) minibus tickets. It searches rides, watches
 for new dates and free seats, and sends a Telegram notification when something appears.
-The project is built with Clean Architecture, aiogram 3, async SQLite, pydantic-settings,
-structlog, uv, Docker and GitHub Actions.
+The project is built with Clean Architecture, aiogram 3, async SQLite or MongoDB,
+pydantic-settings, structlog, uv, Docker and GitHub Actions.
 
 ## Architecture
 
@@ -20,7 +20,7 @@ flowchart LR
   TG[Telegram] --> D[drivers: aiogram routers]
   D --> UC[use cases]
   UC --> P[ports]
-  P --> DB[SQLite adapter]
+  P --> DB[SQLite / MongoDB adapter]
   P --> RB[route.by adapter]
   P --> N[Telegram notifier]
   S[APScheduler] --> UC
@@ -32,7 +32,7 @@ src/bus_bot/
   domain/          entities, value objects, errors, constants
   use_cases/       business rules, no framework imports
   ports/           repository, provider and notifier interfaces
-  adapters/        SQLite, route.by HTTP client, aiogram notifier
+  adapters/        SQLite, MongoDB, route.by HTTP client, aiogram notifier
   drivers/         aiogram routers, keyboards, scheduler
   config/          pydantic-settings, structlog JSON logging
   workers/         one-shot reminder CLI
@@ -50,7 +50,10 @@ database and Telegram are adapters behind ports.
 - reminders when a date appears in the schedule;
 - tracking of a specific departure and notification when seats appear;
 - favourite routes and recent search history;
-- registration by invite code;
+- access requests: an unregistered user asks the admin for access, the admin approves,
+  rejects or bans them with one tap;
+- registration by an invite code made of three Russian words (`пиво-маршрутка-пятница`);
+- banned users are stored separately and the bot ignores their updates completely;
 - admin panel: users, ban, invite codes, database view, JSON logs, system status,
   announcements and shutdown;
 - one Docker Compose service: polling bot plus in-process scheduler;
@@ -90,6 +93,9 @@ uv run python -m bus_bot
 | `BOT_TOKEN` (legacy `TOKEN`) | required | Telegram bot token |
 | `ADMIN_CHAT_ID` | required | Telegram chat id of the administrator |
 | `DATABASE_PATH` | `data/users.db` | SQLite file path |
+| `DB_BACKEND` | `sqlite` | `sqlite` or `mongodb` |
+| `MONGODB_URL` | `mongodb://localhost:27017` | MongoDB connection string |
+| `MONGODB_DATABASE` | `bus_bot` | MongoDB database name |
 | `ROUTEBY_BASE_URL` | `https://route.by` | route.by API base URL |
 | `ROUTEBY_FALLBACK_URLS` | `https://atlasbus.by` | comma-separated fallback domains |
 | `LOG_LEVEL` | `INFO` | log level |
@@ -111,6 +117,8 @@ uv run python -m bus_bot                          # bot + scheduler
 uv run python -m bus_bot.workers.reminder -a track
 uv run python -m bus_bot.workers.reminder -a notify
 uv run python -m bus_bot.tools.migrate --database data/users.db
+uv run bus-bot-invite-codes --n 10
+uv run bus-bot-invite-codes --n 10 --prune
 uv run pytest --cov=bus_bot
 uv run mypy src
 uv run ruff check src tests
@@ -120,19 +128,42 @@ The bot also accepts the legacy `python main.py` entry point; it calls the same 
 
 ## Database
 
-SQLite is the only adapter. The schema is normalised into `users`,
-`notify_subscriptions`, `tracked_rides`, `search_history`, `favorite_routes`,
-`invite_codes`, `system_state`, `feedback_messages` and `announcements`.
+SQLite is the default adapter; MongoDB is available through `DB_BACKEND=mongodb`.
+Both implement the same `Database` port, so use cases and routers do not change.
 
-- timestamps are stored in UTC as ISO 8601;
+The schema is normalised into `users`, `notify_subscriptions`, `tracked_rides`,
+`search_history`, `favorite_routes`, `invite_codes`, `access_requests`,
+`banned_users`, `system_state`, `feedback_messages` and `announcements`.
+
+- timestamps are stored in UTC;
 - travel dates are `YYYY-MM-DD`, departure times are `HH:MM`;
-- foreign keys use `ON DELETE CASCADE`;
-- partial unique indexes prevent duplicate active reminders and tracks;
-- legacy JSON columns are imported into normalised tables by migration `2`;
-- a backup is created before a legacy import.
+- SQLite foreign keys use `ON DELETE CASCADE`; MongoDB uses application-level checks;
+- partial unique indexes prevent duplicate active reminders, tracks and pending access
+  requests;
+- legacy JSON columns are imported into normalised SQLite tables by migration `2`;
+- a backup is created before a legacy import;
+- MongoDB uses integer ids from a `counters` collection and creates its indexes on
+  connect; multi-document transactions are not used there, so an interrupted
+  registration can leave a used code without an active user (rare, acceptable for this
+  bot).
 
-The schema is managed by a small versioned migration runner in
+SQLite schema is managed by a small versioned migration runner in
 `src/bus_bot/adapters/db/migrations.py`. It runs before the app connects and is idempotent.
+MongoDB needs no migration runner: collections and indexes are created on startup.
+
+### Invite codes and access flow
+
+Invite codes are three distinct Russian words joined by hyphens. Generate them with
+`bus-bot-invite-codes` (one per line, always to stdout) or from the admin panel:
+
+- `--n` sets the number of codes (default `10`, allowed `1..100`);
+- `--prune` deletes every existing code, including used ones, and generates a fresh set.
+
+An unregistered user sees three reply buttons: «Я кореш, запросить доступ», «Ввести
+пригласительный код» and «Написать админу». A request is stored in `access_requests`
+with status `pending`; the admin gets a message with «Разрешить», «Запретить» and
+«Запретить и заблокировать». A rejection keeps the user out for 10 minutes, a ban adds
+the user to `banned_users` and the bot ignores every later update from them.
 
 ## Logging
 
@@ -161,7 +192,12 @@ The test suite uses:
 - aiogram 3.34's built-in `aiogram.test` toolkit for handler flows: a real `Dispatcher`,
   real filters and FSM, fake in-memory Telegram, no network and no bot token.
 
-CI runs `pytest` with coverage and fails under 85%.
+CI runs `pytest` with coverage and fails under 85%. The MongoDB adapter has an
+integration test that is skipped unless `MONGO_TEST_URL` points to a running MongoDB:
+
+```bash
+MONGO_TEST_URL=mongodb://localhost:27017 uv run pytest tests/integration/test_mongodb.py
+```
 
 ### Live Telegram smoke test
 

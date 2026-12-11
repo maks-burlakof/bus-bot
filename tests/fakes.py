@@ -104,6 +104,7 @@ class RecordingNotifier:
     seats: list[tuple[User, TrackedRide, str]] = field(default_factory=list)
     announcements: list[tuple[User, str]] = field(default_factory=list)
     feedback: list[tuple[User, str]] = field(default_factory=list)
+    access: list[tuple[User, int]] = field(default_factory=list)
     admin: list[str] = field(default_factory=list)
 
     async def send_notify_available(self, user: User, travel_date: date) -> DeliveryResult:
@@ -125,6 +126,10 @@ class RecordingNotifier:
 
     async def send_feedback_to_admin(self, user: User, text: str) -> DeliveryResult:
         self.feedback.append((user, text))
+        return DeliveryResult(ok=True)
+
+    async def send_access_request(self, user: User, request_id: int) -> DeliveryResult:
+        self.access.append((user, request_id))
         return DeliveryResult(ok=True)
 
     async def send_admin_message(self, text: str) -> DeliveryResult:

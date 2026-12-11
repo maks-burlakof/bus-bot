@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from bus_bot.adapters.db.sqlite import SqliteDatabase
 from bus_bot.domain.models import FeedbackStatus, SystemStateKey, TelegramProfile, UserRole
 from bus_bot.use_cases.announcements import SendAnnouncementUseCase
@@ -21,13 +23,40 @@ async def test_generate_invite_codes(db: SqliteDatabase, clock: FixedClock) -> N
         now=clock.now(),
     )
     generated = await GenerateInviteCodesUseCase(db, clock)(created_by=1001)
-    assert len(generated) == 5
-    assert len(set(generated)) == 5
+    assert len(generated) == 10
+    assert len(set(generated)) == 10
+    assert all(len(code.split("-")) == 3 for code in generated)
     available = await ListInviteCodesUseCase(db)()
-    assert len(available) == 5
+    assert len(available) == 10
     assert await db.invites.mark_used(generated[0], 1001, clock.now())
     available = await ListInviteCodesUseCase(db)()
-    assert len(available) == 4
+    assert len(available) == 9
+
+
+async def test_prune_invite_codes(
+    db: SqliteDatabase,
+    clock: FixedClock,
+    user: TelegramProfile,
+) -> None:
+    use_case = GenerateInviteCodesUseCase(db, clock)
+    await use_case(created_by=None, count=3)
+    await db.invites.mark_used((await db.invites.list_available())[0].code, user.user_id, clock.now())
+    replaced = await use_case(created_by=None, count=2, prune=True)
+    assert len(replaced) == 2
+    available = await ListInviteCodesUseCase(db)()
+    assert len(available) == 2
+    assert {item.code for item in available} == set(replaced)
+
+
+async def test_generate_invite_codes_rejects_bad_count(
+    db: SqliteDatabase,
+    clock: FixedClock,
+) -> None:
+    use_case = GenerateInviteCodesUseCase(db, clock)
+    with pytest.raises(ValueError):
+        await use_case(created_by=None, count=0)
+    with pytest.raises(ValueError):
+        await use_case(created_by=None, count=101)
 
 
 async def test_send_announcement(

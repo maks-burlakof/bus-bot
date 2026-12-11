@@ -8,14 +8,16 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import ErrorEvent
 
 from bus_bot.adapters.clock import SystemClock
+from bus_bot.adapters.db.factory import build_database
 from bus_bot.adapters.db.migrations import MigrationReport, run_migrations
-from bus_bot.adapters.db.sqlite import SqliteDatabase
 from bus_bot.adapters.providers.routeby import RouteByRideProvider
 from bus_bot.adapters.telegram.notifier import AiogramNotifier
 from bus_bot.config.settings import Settings
 from bus_bot.domain.models import SystemStateKey
-from bus_bot.drivers.telegram.middleware import ContextMiddleware
+from bus_bot.drivers.telegram.middleware import BannedUserMiddleware, ContextMiddleware
 from bus_bot.drivers.telegram.texts import MessageCatalog
+from bus_bot.ports.database import Database
+from bus_bot.use_cases.access import RequestAccessUseCase, ResolveAccessRequestUseCase
 from bus_bot.use_cases.announcements import SendAnnouncementUseCase
 from bus_bot.use_cases.database_view import GetDatabaseViewUseCase
 from bus_bot.use_cases.feedback import SubmitFeedbackUseCase
@@ -72,7 +74,7 @@ class Container:
         settings: Settings,
         *,
         clock: SystemClock,
-        db: SqliteDatabase,
+        db: Database,
         provider: RouteByRideProvider,
         notifier: AiogramNotifier,
         catalog: MessageCatalog,
@@ -96,9 +98,11 @@ class Container:
             default_timezone=settings.timezone,
         )
         self.get_user = GetUserUseCase(db)
-        self.is_user_active = IsUserActiveUseCase(db)
+        self.is_user_active = IsUserActiveUseCase(db, admin_chat_id=settings.admin_chat_id)
         self.list_users = ListUsersUseCase(db)
-        self.ban_user = BanUserUseCase(db, clock)
+        self.ban_user = BanUserUseCase(db, clock, admin_chat_id=settings.admin_chat_id)
+        self.request_access = RequestAccessUseCase(db, clock, notifier)
+        self.resolve_access = ResolveAccessRequestUseCase(db, clock)
         self.statistics = GetStatisticsUseCase(db)
         self.user_overview = GetUserOverviewUseCase(db)
         self.register_user = RegisterUserUseCase(
@@ -144,7 +148,7 @@ class Container:
 
     async def startup(self) -> MigrationReport | None:
         report: MigrationReport | None = None
-        if self.settings.auto_migrate:
+        if self.settings.auto_migrate and self.settings.db_backend == "sqlite":
             report = await run_migrations(self.settings.database_path, self.settings.timezone)
             logger.info(
                 "database.migrated",
@@ -231,7 +235,7 @@ class Container:
 
 async def build_container(settings: Settings) -> Container:
     clock = SystemClock(settings.tz)
-    db = SqliteDatabase(settings.database_path)
+    db = build_database(settings)
     provider = RouteByRideProvider(
         settings.routeby_base_url,
         settings.fallback_urls,
@@ -261,6 +265,8 @@ async def build_container(settings: Settings) -> Container:
     )
     dispatcher["container"] = container
     dispatcher.update.outer_middleware(ContextMiddleware())
+    dispatcher.message.outer_middleware(BannedUserMiddleware())
+    dispatcher.callback_query.outer_middleware(BannedUserMiddleware())
 
     @dispatcher.errors()
     async def on_error(event: ErrorEvent, container: Container) -> bool:

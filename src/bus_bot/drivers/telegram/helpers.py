@@ -1,19 +1,22 @@
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
-from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message, ReplyKeyboardMarkup
 
 from bus_bot.domain.models import (
+    AccessRequest,
     NotifySubscription,
     SystemState,
     TrackedRide,
     TrackedRideView,
     User,
+    UserRole,
 )
 from bus_bot.drivers.telegram.formatters import (
     format_date_long,
@@ -21,7 +24,11 @@ from bus_bot.drivers.telegram.formatters import (
     format_system_entry,
     format_track_body,
 )
-from bus_bot.drivers.telegram.keyboards import main_menu_keyboard
+from bus_bot.drivers.telegram.keyboards import (
+    access_reply_keyboard,
+    main_menu_keyboard,
+    main_reply_keyboard,
+)
 from bus_bot.drivers.telegram.texts import MessageCatalog
 from bus_bot.use_cases.database_view import UserDatabaseView
 
@@ -84,6 +91,28 @@ async def safe_edit_callback(
         )
 
 
+async def send_main_menu_to_chat(
+    chat_id: int,
+    user_id: int,
+    container: Container,
+    *,
+    is_admin: bool | None = None,
+) -> None:
+    overview = await container.user_overview(user_id)
+    text = (
+        container.catalog.get("menu_header")
+        + "\n\n"
+        + container.catalog.get("menu_stats") % (overview.notify_dates, overview.tracked_rides, overview.favorites)
+    )
+    admin_flag = chat_id == container.settings.admin_chat_id if is_admin is None else is_admin
+    await container.bot.send_message(
+        chat_id,
+        text,
+        reply_markup=main_menu_keyboard(admin_flag),
+        parse_mode="Markdown",
+    )
+
+
 async def send_main_menu(
     target: Message | CallbackQuery,
     container: Container,
@@ -92,27 +121,93 @@ async def send_main_menu(
 ) -> None:
     user_id = target.from_user.id if target.from_user else 0
     chat_id = target.chat.id if isinstance(target, Message) else callback_chat_id(target)
-    overview = await container.user_overview(user_id)
-    text = (
-        container.catalog.get("menu_header")
-        + "\n\n"
-        + container.catalog.get("menu_stats") % (overview.notify_dates, overview.tracked_rides, overview.favorites)
-    )
-    keyboard = main_menu_keyboard(chat_id == container.settings.admin_chat_id)
     if isinstance(target, CallbackQuery):
         if edit:
+            overview = await container.user_overview(user_id)
+            text = (
+                container.catalog.get("menu_header")
+                + "\n\n"
+                + container.catalog.get("menu_stats")
+                % (overview.notify_dates, overview.tracked_rides, overview.favorites)
+            )
+            keyboard = main_menu_keyboard(chat_id == container.settings.admin_chat_id)
             await safe_edit_callback(target, text, keyboard)
         else:
-            bot = target.bot
-            if bot is not None:
-                await bot.send_message(
-                    chat_id,
-                    text,
-                    reply_markup=keyboard,
-                    parse_mode="Markdown",
-                )
+            await send_main_menu_to_chat(chat_id, user_id, container)
         return
-    await target.answer(text, reply_markup=keyboard, parse_mode="Markdown")
+    await send_main_menu_to_chat(chat_id, user_id, container)
+
+
+def user_reply_markup(
+    user: User | None,
+    chat_id: int,
+    container: Container,
+) -> ReplyKeyboardMarkup:
+    is_admin = chat_id == container.settings.admin_chat_id or (user is not None and user.role is UserRole.ADMIN)
+    if is_admin or (user is not None and user.is_active):
+        return main_reply_keyboard(is_admin)
+    return access_reply_keyboard()
+
+
+async def send_access_screen(
+    chat_id: int,
+    container: Container,
+    *,
+    text_key: str = "access_prompt",
+) -> None:
+    await container.bot.send_message(
+        chat_id,
+        container.catalog.get(text_key),
+        reply_markup=access_reply_keyboard(),
+        disable_notification=True,
+    )
+
+
+async def send_approved_welcome(
+    chat_id: int,
+    user_id: int,
+    container: Container,
+    *,
+    first_name: str | None = None,
+) -> None:
+    is_admin = chat_id == container.settings.admin_chat_id
+    await container.bot.send_message(
+        chat_id,
+        container.catalog.get("access_approved"),
+        disable_notification=True,
+    )
+    with contextlib.suppress(TelegramAPIError):
+        await container.bot.send_sticker(chat_id, container.catalog.get("start_new_user_sticker"))
+    text = container.catalog.get("start_features")
+    if first_name:
+        text = f"Привет, {first_name} 👋!\n\n{text}"
+    await container.bot.send_message(
+        chat_id,
+        text,
+        parse_mode="Markdown",
+        reply_markup=main_reply_keyboard(is_admin),
+        disable_notification=True,
+    )
+    await send_main_menu_to_chat(chat_id, user_id, container)
+
+
+def format_access_request(
+    request: AccessRequest,
+    user: User | None,
+    catalog: MessageCatalog,
+    *,
+    status_key: str | None = None,
+) -> str:
+    if user is None:
+        displayed = str(request.user_id)
+        username = "—"
+    else:
+        displayed = user.display_name
+        username = f"@{user.username}" if user.username else "—"
+    text = catalog.get("access_admin_request") % (displayed, request.user_id, username)
+    if status_key is not None:
+        text += catalog.get(status_key)
+    return text
 
 
 async def ensure_active_callback(callback: CallbackQuery, container: Container) -> bool:
@@ -124,6 +219,9 @@ async def ensure_active_callback(callback: CallbackQuery, container: Container) 
 
 async def ensure_admin_callback(callback: CallbackQuery, container: Container) -> bool:
     if callback_chat_id(callback) == container.settings.admin_chat_id:
+        return True
+    user = await container.get_user(callback.from_user.id)
+    if user is not None and user.role is UserRole.ADMIN:
         return True
     await callback.answer(container.catalog.get("no_rights"), show_alert=True)
     return False

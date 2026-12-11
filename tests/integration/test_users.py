@@ -24,7 +24,7 @@ async def test_start_creates_and_updates_user(db: SqliteDatabase, clock: FixedCl
     first = await use_case(profile)
     assert first.result is StartResult.NEW
     assert first.user.username == "tester"
-    assert first.user.is_active
+    assert not first.user.is_active
     assert first.user.role is UserRole.USER
 
     second = await use_case(make_profile(username="updated"))
@@ -98,6 +98,54 @@ async def test_register_reactivates_existing_user(db: SqliteDatabase, clock: Fix
     assert outcome.user is not None and outcome.user.is_active
 
 
+async def test_register_admin_without_code(db: SqliteDatabase, clock: FixedClock) -> None:
+    profile = make_profile(user_id=999999, chat_id=999999)
+    use_case = RegisterUserUseCase(
+        db,
+        clock,
+        admin_chat_id=999999,
+        default_timezone="Europe/Minsk",
+    )
+    outcome = await use_case(profile, "")
+    assert outcome.result is RegisterResult.REGISTERED
+    assert outcome.user is not None
+    assert outcome.user.role is UserRole.ADMIN
+    assert outcome.user.is_active
+
+
+async def test_register_banned_user(db: SqliteDatabase, clock: FixedClock) -> None:
+    profile = make_profile()
+    await db.users.create(
+        profile,
+        role=UserRole.USER,
+        timezone="Europe/Minsk",
+        now=clock.now(),
+        is_active=False,
+    )
+    await db.banned_users.add(profile.user_id, banned_by=None, now=clock.now())
+    use_case = RegisterUserUseCase(
+        db,
+        clock,
+        admin_chat_id=999999,
+        default_timezone="Europe/Minsk",
+    )
+    outcome = await use_case(profile, "любой-код-тут")
+    assert outcome.result is RegisterResult.BANNED
+
+
+async def test_register_normalizes_word_code(db: SqliteDatabase, clock: FixedClock) -> None:
+    await db.invites.create_many(["пиво-маршрутка-пятница"], created_by=None, now=clock.now())
+    use_case = RegisterUserUseCase(
+        db,
+        clock,
+        admin_chat_id=999999,
+        default_timezone="Europe/Minsk",
+    )
+    outcome = await use_case(make_profile(), "Пиво Маршрутка Пятница")
+    assert outcome.result is RegisterResult.REGISTERED
+    assert outcome.user is not None and outcome.user.is_active
+
+
 async def test_ban_and_statistics(db: SqliteDatabase, clock: FixedClock) -> None:
     profile = make_profile()
     await db.users.create(
@@ -109,6 +157,7 @@ async def test_ban_and_statistics(db: SqliteDatabase, clock: FixedClock) -> None
     ban = BanUserUseCase(db, clock)
     banned = await ban(profile.user_id)
     assert banned is not None and not banned.is_active
+    assert await db.banned_users.get(profile.user_id) is not None
 
     statistics = await GetStatisticsUseCase(db)()
     assert statistics.users == 1

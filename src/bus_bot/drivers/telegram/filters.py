@@ -5,7 +5,8 @@ from typing import TYPE_CHECKING
 from aiogram.filters import BaseFilter
 from aiogram.types import CallbackQuery, Message
 
-from bus_bot.domain.models import TelegramProfile
+from bus_bot.domain.models import TelegramProfile, UserRole
+from bus_bot.drivers.telegram.keyboards import access_reply_keyboard
 from bus_bot.drivers.telegram.texts import MessageCatalog
 
 if TYPE_CHECKING:
@@ -20,6 +21,10 @@ class AdminFilter(BaseFilter):
             chat_id = event.message.chat.id if event.message else event.from_user.id
         if chat_id == container.settings.admin_chat_id:
             return True
+        if event.from_user is not None:
+            user = await container.get_user(event.from_user.id)
+            if user is not None and user.role is UserRole.ADMIN:
+                return True
         if isinstance(event, Message):
             await container.bot.send_message(event.chat.id, container.catalog.get("no_rights"))
         else:
@@ -35,7 +40,10 @@ class AllowedUserFilter(BaseFilter):
         user = event.from_user
         if user is None:
             return False
-        if await container.is_user_active(user.id):
+        if event.chat.id == container.settings.admin_chat_id or await container.is_user_active(user.id):
+            return True
+        stored = await container.get_user(user.id)
+        if stored is not None and stored.role is UserRole.ADMIN:
             return True
         catalog: MessageCatalog = container.catalog
         if self._for_start:
@@ -45,13 +53,15 @@ class AllowedUserFilter(BaseFilter):
             )
             await container.bot.send_message(
                 event.chat.id,
-                catalog.get("start_anonymous_user") + catalog.get("not_allowed_base"),
+                catalog.get("start_anonymous_user") + catalog.get("access_prompt"),
+                reply_markup=access_reply_keyboard(),
                 disable_notification=True,
             )
         else:
             await container.bot.send_message(
                 event.chat.id,
                 catalog.get("not_allowed") + catalog.get("not_allowed_base"),
+                reply_markup=access_reply_keyboard(),
                 disable_notification=True,
             )
         return False

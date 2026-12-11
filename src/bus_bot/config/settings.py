@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     bot_token: SecretStr = Field(validation_alias=AliasChoices("BOT_TOKEN", "TOKEN"))
     admin_chat_id: int = Field(validation_alias=AliasChoices("ADMIN_CHAT_ID", "ADMIN_ID"))
     database_path: Path = Path("data/users.db")
+    db_backend: Literal["sqlite", "mongodb"] = "sqlite"
+    mongodb_url: str = "mongodb://localhost:27017"
+    mongodb_database: str = "bus_bot"
     routeby_base_url: str = "https://route.by"
     routeby_fallback_urls: str = "https://atlasbus.by"
     log_level: str = "INFO"

@@ -3,7 +3,10 @@ from datetime import date, datetime, time
 from typing import Protocol
 
 from bus_bot.domain.models import (
+    AccessRequest,
+    AccessRequestStatus,
     Announcement,
+    BannedUser,
     FavoriteRoute,
     FeedbackMessage,
     FeedbackStatus,
@@ -36,6 +39,7 @@ class UserRepository(Protocol):
         role: UserRole,
         timezone: str,
         now: datetime,
+        is_active: bool = True,
     ) -> User: ...
 
     async def update_profile(self, profile: TelegramProfile, now: datetime) -> User | None: ...
@@ -64,7 +68,39 @@ class InviteCodeRepository(Protocol):
 
     async def revoke(self, code: str, now: datetime) -> bool: ...
 
+    async def clear(self) -> int: ...
+
     async def count_available(self) -> int: ...
+
+
+class AccessRequestRepository(Protocol):
+    async def get(self, request_id: int) -> AccessRequest | None: ...
+
+    async def latest(self, user_id: int) -> AccessRequest | None: ...
+
+    async def get_pending(self, user_id: int) -> AccessRequest | None: ...
+
+    async def list_pending(self) -> list[AccessRequest]: ...
+
+    async def create(self, user_id: int, now: datetime) -> AccessRequest: ...
+
+    async def decide(
+        self,
+        request_id: int,
+        status: AccessRequestStatus,
+        decided_by: int | None,
+        now: datetime,
+    ) -> AccessRequest | None: ...
+
+    async def count_pending(self) -> int: ...
+
+
+class BannedUserRepository(Protocol):
+    async def get(self, user_id: int) -> BannedUser | None: ...
+
+    async def list_all(self) -> list[BannedUser]: ...
+
+    async def add(self, user_id: int, *, banned_by: int | None, now: datetime) -> BannedUser: ...
 
 
 class NotifyRepository(Protocol):
@@ -257,6 +293,12 @@ class Database(Protocol):
 
     @property
     def invites(self) -> InviteCodeRepository: ...
+
+    @property
+    def access_requests(self) -> AccessRequestRepository: ...
+
+    @property
+    def banned_users(self) -> BannedUserRepository: ...
 
     @property
     def notifications(self) -> NotifyRepository: ...

@@ -83,7 +83,7 @@ async def _run() -> int:
             await client.connect()
             if not await client.is_user_authorized():
                 raise RuntimeError("test user session is not authorized")
-            me = await client.get_me()
+            await client.get_me()
             bot = await _bot_username(http, token)
             await run_migrations(database_path)
             code = "SMOKE" + secrets.token_hex(6).upper()
@@ -98,7 +98,7 @@ async def _run() -> int:
             env.update(
                 {
                     "BOT_TOKEN": token,
-                    "ADMIN_CHAT_ID": str(me.id),
+                    "ADMIN_CHAT_ID": "1000000001",
                     "DATABASE_PATH": str(database_path),
                     "LOG_DIR": str(workspace / "logs"),
                     "ENVIRONMENT": "test",
@@ -132,7 +132,7 @@ async def _run() -> int:
                 last_id = await _last_message_id(client, bot)
                 await client.send_message(bot, "/start")
                 start_message = await _wait_for_text(client, bot, last_id)
-                if "зарегистрироваться" not in start_message.text:
+                if "пускаю" not in start_message.text.lower():
                     raise AssertionError("anonymous /start response is unexpected")
 
                 last_id = await _last_message_id(client, bot)

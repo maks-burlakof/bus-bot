@@ -9,6 +9,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder, ReplyKeyboardBuilder
 from bus_bot.domain.cities import CITIES
 from bus_bot.domain.models import FavoriteRoute, NotifySubscription, Ride, TrackedRideView
 from bus_bot.drivers.telegram.callbacks import (
+    AccessCB,
     AdminCB,
     CalendarCB,
     CityCB,
@@ -25,6 +26,45 @@ from bus_bot.drivers.telegram.formatters import (
     format_date_short,
     format_free_seats,
 )
+
+ACCESS_REQUEST_BUTTON = "🙋 Я кореш, запросить доступ"
+ACCESS_CODE_BUTTON = "🔑 Ввести пригласительный код"
+ACCESS_FEEDBACK_BUTTON = "✍️ Написать админу"
+CANCEL_BUTTON = "❌ Отмена"
+
+
+def access_reply_keyboard() -> ReplyKeyboardMarkup:
+    builder = ReplyKeyboardBuilder()
+    builder.button(text=ACCESS_REQUEST_BUTTON)
+    builder.button(text=ACCESS_CODE_BUTTON)
+    builder.button(text=ACCESS_FEEDBACK_BUTTON)
+    builder.adjust(1)
+    return builder.as_markup(resize_keyboard=True)
+
+
+def cancel_reply_keyboard() -> ReplyKeyboardMarkup:
+    builder = ReplyKeyboardBuilder()
+    builder.button(text=CANCEL_BUTTON)
+    builder.adjust(1)
+    return builder.as_markup(resize_keyboard=True)
+
+
+def access_request_keyboard(request_id: int) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(
+        text="✅ Разрешить",
+        callback_data=AccessCB(action="approve", request_id=request_id),
+    )
+    builder.button(
+        text="❌ Запретить",
+        callback_data=AccessCB(action="reject", request_id=request_id),
+    )
+    builder.button(
+        text="⛔️ Запретить и заблокировать",
+        callback_data=AccessCB(action="ban", request_id=request_id),
+    )
+    builder.adjust(1)
+    return builder.as_markup()
 
 
 def main_reply_keyboard(is_admin: bool) -> ReplyKeyboardMarkup:
@@ -354,8 +394,10 @@ def admin_keyboard() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(text="👥 Пользователи", callback_data=AdminCB(action="users"))
     builder.button(text="🚫 Забанить", callback_data=AdminCB(action="ban"))
+    builder.button(text="📨 Заявки", callback_data=AdminCB(action="access"))
     builder.button(text="🔐 Коды", callback_data=AdminCB(action="invites"))
-    builder.button(text="🔐 Создать коды", callback_data=AdminCB(action="invites_create"))
+    builder.button(text="➕ Создать 10 кодов", callback_data=AdminCB(action="invites_create"))
+    builder.button(text="♻️ Пересоздать 10 кодов", callback_data=AdminCB(action="invites_prune"))
     builder.button(text="🗄 База данных", callback_data=AdminCB(action="db"))
     builder.button(text="📃 Логи", callback_data=AdminCB(action="logs"))
     builder.button(text="⚙️ Система", callback_data=AdminCB(action="system"))
@@ -363,7 +405,7 @@ def admin_keyboard() -> InlineKeyboardMarkup:
     builder.button(text="🧪 Тест", callback_data=AdminCB(action="test"))
     builder.button(text="⛔️ Выключить", callback_data=AdminCB(action="exit"))
     builder.button(text="← Назад", callback_data=MenuCB(action="menu"))
-    builder.adjust(2, 2, 2, 2, 1, 1)
+    builder.adjust(2, 2, 2, 2, 2, 2, 1)
     return builder.as_markup()
 
 

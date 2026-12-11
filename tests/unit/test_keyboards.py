@@ -12,6 +12,7 @@ from bus_bot.domain.models import (
     TrackStatus,
 )
 from bus_bot.drivers.telegram.callbacks import (
+    AccessCB,
     AdminCB,
     CalendarCB,
     CityCB,
@@ -22,10 +23,17 @@ from bus_bot.drivers.telegram.callbacks import (
     TrackCB,
 )
 from bus_bot.drivers.telegram.keyboards import (
+    ACCESS_CODE_BUTTON,
+    ACCESS_FEEDBACK_BUTTON,
+    ACCESS_REQUEST_BUTTON,
+    CANCEL_BUTTON,
+    access_reply_keyboard,
+    access_request_keyboard,
     admin_keyboard,
     buy_ticket_keyboard,
     buy_ticket_reminder_keyboard,
     calendar_keyboard,
+    cancel_reply_keyboard,
     cities_keyboard,
     confirm_keyboard,
     departure_time_keyboard,
@@ -116,6 +124,23 @@ def test_list_keyboards() -> None:
     )
     assert favorites_keyboard([favorite]).inline_keyboard
     assert favorites_keyboard([]).inline_keyboard
+
+
+def test_access_keyboards() -> None:
+    reply = access_reply_keyboard()
+    buttons = [button.text for row in reply.keyboard for button in row]
+    assert buttons == [ACCESS_REQUEST_BUTTON, ACCESS_CODE_BUTTON, ACCESS_FEEDBACK_BUTTON]
+    cancel = cancel_reply_keyboard()
+    assert [button.text for row in cancel.keyboard for button in row] == [CANCEL_BUTTON]
+    request = access_request_keyboard(7)
+    assert [button.text for row in request.inline_keyboard for button in row] == [
+        "✅ Разрешить",
+        "❌ Запретить",
+        "⛔️ Запретить и заблокировать",
+    ]
+    callback = AccessCB.unpack(request.inline_keyboard[0][0].callback_data)
+    assert callback.action == "approve"
+    assert callback.request_id == 7
 
 
 def test_admin_keyboards() -> None:

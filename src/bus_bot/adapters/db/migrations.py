@@ -12,7 +12,7 @@ import aiosqlite
 
 logger = logging.getLogger(__name__)
 
-LATEST_VERSION = 2
+LATEST_VERSION = 3
 _NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
 
 _SCHEMA_STATEMENTS: tuple[str, ...] = (
@@ -152,6 +152,29 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
     """,
 )
 
+_ACCESS_SCHEMA_STATEMENTS: tuple[str, ...] = (
+    f"""
+    CREATE TABLE IF NOT EXISTS access_requests (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+        status TEXT NOT NULL DEFAULT 'pending'
+            CHECK (status IN ('pending', 'approved', 'rejected', 'banned')),
+        created_at TEXT NOT NULL DEFAULT ({_NOW}),
+        decided_at TEXT,
+        decided_by INTEGER
+    ) STRICT
+    """,
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_access_pending ON access_requests(user_id) WHERE status = 'pending'",
+    "CREATE INDEX IF NOT EXISTS idx_access_status ON access_requests(status, created_at)",
+    f"""
+    CREATE TABLE IF NOT EXISTS banned_users (
+        user_id INTEGER PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+        banned_at TEXT NOT NULL DEFAULT ({_NOW}),
+        banned_by INTEGER
+    ) STRICT
+    """,
+)
+
 
 @dataclass(slots=True)
 class MigrationReport:
@@ -223,7 +246,7 @@ async def _apply_schema(connection: aiosqlite.Connection) -> None:
             await connection.execute("ALTER TABLE invite_codes RENAME TO legacy_invite_codes")
         if await _table_exists(connection, "system"):
             await connection.execute("ALTER TABLE system RENAME TO legacy_system")
-    for statement in _SCHEMA_STATEMENTS:
+    for statement in _SCHEMA_STATEMENTS + _ACCESS_SCHEMA_STATEMENTS:
         await connection.execute(statement)
 
 
@@ -437,14 +460,29 @@ async def run_migrations(path: Path, timezone_name: str = "Europe/Minsk") -> Mig
                     "INSERT INTO schema_migrations (version, name, applied_at) VALUES (2, ?, ?)",
                     ("legacy_import", _iso(now)),
                 )
-                await connection.execute(f"PRAGMA user_version = {LATEST_VERSION}")
                 await connection.commit()
             except BaseException:
                 await connection.rollback()
                 raise
             report.applied.append(2)
-        else:
-            await connection.execute(f"PRAGMA user_version = {LATEST_VERSION}")
+
+        if current < 3:
+            await connection.execute("BEGIN IMMEDIATE")
+            try:
+                now = datetime.now(UTC)
+                for statement in _ACCESS_SCHEMA_STATEMENTS:
+                    await connection.execute(statement)
+                await connection.execute(
+                    "INSERT INTO schema_migrations (version, name, applied_at) VALUES (3, ?, ?)",
+                    ("access_requests_and_bans", _iso(now)),
+                )
+                await connection.commit()
+            except BaseException:
+                await connection.rollback()
+                raise
+            report.applied.append(3)
+
+        await connection.execute(f"PRAGMA user_version = {LATEST_VERSION}")
     finally:
         await connection.close()
     return report

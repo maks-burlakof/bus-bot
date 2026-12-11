@@ -9,7 +9,10 @@ from typing import Any
 import aiosqlite
 
 from bus_bot.domain.models import (
+    AccessRequest,
+    AccessRequestStatus,
     Announcement,
+    BannedUser,
     FavoriteRoute,
     FeedbackMessage,
     FeedbackStatus,
@@ -38,6 +41,8 @@ _TRACK_COLUMNS = (
 _SEARCH_COLUMNS = "id, user_id, travel_date, city_from, city_to, use_count, created_at, last_used_at"
 _FAVORITE_COLUMNS = "id, user_id, city_from, city_to, label, created_at"
 _INVITE_COLUMNS = "code, created_at, created_by, used_by, used_at, revoked_at"
+_ACCESS_COLUMNS = "id, user_id, status, created_at, decided_at, decided_by"
+_BANNED_COLUMNS = "user_id, banned_at, banned_by"
 
 
 def _iso(value: datetime) -> str:
@@ -73,6 +78,8 @@ class SqliteDatabase:
         self._in_transaction: ContextVar[bool] = ContextVar("sqlite_in_transaction", default=False)
         self._users = SqliteUserRepository(self)
         self._invites = SqliteInviteCodeRepository(self)
+        self._access_requests = SqliteAccessRequestRepository(self)
+        self._banned_users = SqliteBannedUserRepository(self)
         self._notifications = SqliteNotifyRepository(self)
         self._tracks = SqliteTrackRepository(self)
         self._search_history = SqliteSearchHistoryRepository(self)
@@ -88,6 +95,14 @@ class SqliteDatabase:
     @property
     def invites(self) -> SqliteInviteCodeRepository:
         return self._invites
+
+    @property
+    def access_requests(self) -> SqliteAccessRequestRepository:
+        return self._access_requests
+
+    @property
+    def banned_users(self) -> SqliteBannedUserRepository:
+        return self._banned_users
 
     @property
     def notifications(self) -> SqliteNotifyRepository:
@@ -342,6 +357,25 @@ def _invite_from_row(row: aiosqlite.Row) -> InviteCode:
     )
 
 
+def _access_from_row(row: aiosqlite.Row) -> AccessRequest:
+    return AccessRequest(
+        id=int(row["id"]),
+        user_id=int(row["user_id"]),
+        status=AccessRequestStatus(row["status"]),
+        created_at=_dt(row["created_at"]),
+        decided_at=_dt(row["decided_at"]) if row["decided_at"] else None,
+        decided_by=int(row["decided_by"]) if row["decided_by"] is not None else None,
+    )
+
+
+def _banned_from_row(row: aiosqlite.Row) -> BannedUser:
+    return BannedUser(
+        user_id=int(row["user_id"]),
+        banned_at=_dt(row["banned_at"]),
+        banned_by=int(row["banned_by"]) if row["banned_by"] is not None else None,
+    )
+
+
 class SqliteUserRepository:
     def __init__(self, db: SqliteDatabase) -> None:
         self._db = db
@@ -372,12 +406,13 @@ class SqliteUserRepository:
         role: UserRole,
         timezone: str,
         now: datetime,
+        is_active: bool = True,
     ) -> User:
         stamp = _iso(now)
         await self._db.execute(
             "INSERT INTO users (user_id, chat_id, username, first_name, last_name, language_code, "
             "is_active, role, timezone, created_at, updated_at, last_seen_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?) ON CONFLICT(user_id) DO NOTHING",
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id) DO NOTHING",
             (
                 profile.user_id,
                 profile.chat_id,
@@ -385,6 +420,7 @@ class SqliteUserRepository:
                 profile.first_name,
                 profile.last_name,
                 profile.language_code,
+                1 if is_active else 0,
                 role.value,
                 timezone,
                 stamp,
@@ -478,11 +514,105 @@ class SqliteInviteCodeRepository:
         )
         return count > 0
 
+    async def clear(self) -> int:
+        return await self._db.execute_rowcount("DELETE FROM invite_codes")
+
     async def count_available(self) -> int:
         row = await self._db.fetch_one(
             "SELECT COUNT(*) AS count FROM invite_codes WHERE used_at IS NULL AND revoked_at IS NULL"
         )
         return int(row["count"]) if row else 0
+
+
+class SqliteAccessRequestRepository:
+    def __init__(self, db: SqliteDatabase) -> None:
+        self._db = db
+
+    async def get(self, request_id: int) -> AccessRequest | None:
+        row = await self._db.fetch_one(
+            f"SELECT {_ACCESS_COLUMNS} FROM access_requests WHERE id = ?",
+            (request_id,),
+        )
+        return _access_from_row(row) if row else None
+
+    async def latest(self, user_id: int) -> AccessRequest | None:
+        row = await self._db.fetch_one(
+            f"SELECT {_ACCESS_COLUMNS} FROM access_requests "
+            "WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 1",
+            (user_id,),
+        )
+        return _access_from_row(row) if row else None
+
+    async def get_pending(self, user_id: int) -> AccessRequest | None:
+        row = await self._db.fetch_one(
+            f"SELECT {_ACCESS_COLUMNS} FROM access_requests "
+            "WHERE user_id = ? AND status = 'pending' ORDER BY created_at DESC, id DESC LIMIT 1",
+            (user_id,),
+        )
+        return _access_from_row(row) if row else None
+
+    async def list_pending(self) -> list[AccessRequest]:
+        rows = await self._db.fetch_all(
+            f"SELECT {_ACCESS_COLUMNS} FROM access_requests WHERE status = 'pending' ORDER BY created_at, id",
+        )
+        return [_access_from_row(row) for row in rows]
+
+    async def create(self, user_id: int, now: datetime) -> AccessRequest:
+        await self._db.execute(
+            "INSERT OR IGNORE INTO access_requests (user_id, status, created_at) VALUES (?, 'pending', ?)",
+            (user_id, _iso(now)),
+        )
+        pending = await self.get_pending(user_id)
+        if pending is None:
+            raise RuntimeError("Failed to create access request")
+        return pending
+
+    async def decide(
+        self,
+        request_id: int,
+        status: AccessRequestStatus,
+        decided_by: int | None,
+        now: datetime,
+    ) -> AccessRequest | None:
+        count = await self._db.execute_rowcount(
+            "UPDATE access_requests SET status = ?, decided_at = ?, decided_by = ? WHERE id = ? AND status = 'pending'",
+            (status.value, _iso(now), decided_by, request_id),
+        )
+        if count == 0:
+            return None
+        return await self.get(request_id)
+
+    async def count_pending(self) -> int:
+        row = await self._db.fetch_one("SELECT COUNT(*) AS count FROM access_requests WHERE status = 'pending'")
+        return int(row["count"]) if row else 0
+
+
+class SqliteBannedUserRepository:
+    def __init__(self, db: SqliteDatabase) -> None:
+        self._db = db
+
+    async def get(self, user_id: int) -> BannedUser | None:
+        row = await self._db.fetch_one(
+            f"SELECT {_BANNED_COLUMNS} FROM banned_users WHERE user_id = ?",
+            (user_id,),
+        )
+        return _banned_from_row(row) if row else None
+
+    async def list_all(self) -> list[BannedUser]:
+        rows = await self._db.fetch_all(
+            f"SELECT {_BANNED_COLUMNS} FROM banned_users ORDER BY banned_at, user_id",
+        )
+        return [_banned_from_row(row) for row in rows]
+
+    async def add(self, user_id: int, *, banned_by: int | None, now: datetime) -> BannedUser:
+        await self._db.execute(
+            "INSERT INTO banned_users (user_id, banned_at, banned_by) VALUES (?, ?, ?) ON CONFLICT(user_id) DO NOTHING",
+            (user_id, _iso(now), banned_by),
+        )
+        banned = await self.get(user_id)
+        if banned is None:
+            raise RuntimeError("Failed to ban user")
+        return banned
 
 
 class SqliteNotifyRepository:
@@ -558,7 +688,8 @@ class SqliteNotifyRepository:
             "u.timezone AS u_timezone, u.created_at AS u_created_at, u.updated_at AS u_updated_at, "
             "u.last_seen_at AS u_last_seen_at "
             "FROM notify_subscriptions n JOIN users u ON u.user_id = n.user_id "
-            "WHERE n.status = 'active' AND n.travel_date <= ? ORDER BY n.travel_date, n.id",
+            "WHERE n.status = 'active' AND n.travel_date <= ? AND u.is_active = 1 "
+            "ORDER BY n.travel_date, n.id",
             (horizon.isoformat(),),
         )
         return [(_notify_from_prefixed(row, "n_"), _user_from_prefixed(row, "u_")) for row in rows]
@@ -609,7 +740,8 @@ class SqliteTrackRepository:
             "u.timezone AS u_timezone, u.created_at AS u_created_at, u.updated_at AS u_updated_at, "
             "u.last_seen_at AS u_last_seen_at "
             "FROM tracked_rides t JOIN users u ON u.user_id = t.user_id "
-            "WHERE t.status = 'active' ORDER BY t.travel_date, t.departure_time, t.id"
+            "WHERE t.status = 'active' AND u.is_active = 1 "
+            "ORDER BY t.travel_date, t.departure_time, t.id"
         )
         return [(_track_from_prefixed(row, "t_"), _user_from_prefixed(row, "u_")) for row in rows]
 

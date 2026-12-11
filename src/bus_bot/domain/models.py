@@ -28,6 +28,13 @@ class FeedbackStatus(StrEnum):
     FAILED = "failed"
 
 
+class AccessRequestStatus(StrEnum):
+    PENDING = "pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    BANNED = "banned"
+
+
 class SystemStateKey(StrEnum):
     START_TIME = "start_time"
     EXCEPTION_TIME = "exception_time"
@@ -134,6 +141,23 @@ class InviteCode:
     @property
     def is_available(self) -> bool:
         return self.used_at is None and self.revoked_at is None
+
+
+@dataclass(frozen=True, slots=True)
+class AccessRequest:
+    id: int
+    user_id: int
+    status: AccessRequestStatus
+    created_at: datetime
+    decided_at: datetime | None
+    decided_by: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class BannedUser:
+    user_id: int
+    banned_at: datetime
+    banned_by: int | None
 
 
 @dataclass(frozen=True, slots=True)

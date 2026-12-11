@@ -1,0 +1,150 @@
+from __future__ import annotations
+
+from datetime import timedelta
+
+from bus_bot.adapters.db.sqlite import SqliteDatabase
+from bus_bot.domain.models import AccessRequestStatus, UserRole
+from bus_bot.use_cases.access import (
+    AccessDecision,
+    AccessRequestResult,
+    RequestAccessUseCase,
+    ResolveAccessRequestUseCase,
+)
+from bus_bot.use_cases.users import BanUserUseCase, IsUserActiveUseCase, StartUserUseCase
+from tests.fakes import FixedClock, RecordingNotifier, make_profile
+
+
+async def _inactive_user(db: SqliteDatabase, clock: FixedClock, user_id: int = 2002) -> None:
+    await db.users.create(
+        make_profile(user_id=user_id, username=f"user{user_id}"),
+        role=UserRole.USER,
+        timezone="Europe/Minsk",
+        now=clock.now(),
+        is_active=False,
+    )
+
+
+async def test_request_access_creates_pending_and_notifies(
+    db: SqliteDatabase,
+    clock: FixedClock,
+    notifier: RecordingNotifier,
+) -> None:
+    await _inactive_user(db, clock)
+    use_case = RequestAccessUseCase(db, clock, notifier)
+    outcome = await use_case(2002)
+    assert outcome.result is AccessRequestResult.CREATED
+    assert outcome.request is not None
+    assert outcome.request.status is AccessRequestStatus.PENDING
+    assert len(notifier.access) == 1
+    assert notifier.access[0][0].user_id == 2002
+
+    again = await use_case(2002)
+    assert again.result is AccessRequestResult.PENDING
+    assert len(await db.access_requests.list_pending()) == 1
+
+
+async def test_approve_activates_user(
+    db: SqliteDatabase,
+    clock: FixedClock,
+    notifier: RecordingNotifier,
+) -> None:
+    await _inactive_user(db, clock)
+    request = (await RequestAccessUseCase(db, clock, notifier)(2002)).request
+    assert request is not None
+    outcome = await ResolveAccessRequestUseCase(db, clock).approve(request.id, 999)
+    assert outcome.decision is AccessDecision.APPROVED
+    assert outcome.user is not None and outcome.user.is_active
+    user = await db.users.get(2002)
+    assert user is not None and user.is_active
+
+
+async def test_reject_starts_cooldown(
+    db: SqliteDatabase,
+    clock: FixedClock,
+    notifier: RecordingNotifier,
+) -> None:
+    await _inactive_user(db, clock)
+    use_case = RequestAccessUseCase(db, clock, notifier)
+    request = (await use_case(2002)).request
+    assert request is not None
+    rejected = await ResolveAccessRequestUseCase(db, clock).reject(request.id, 999)
+    assert rejected.decision is AccessDecision.REJECTED
+    assert rejected.request is not None and rejected.request.status is AccessRequestStatus.REJECTED
+
+    blocked = await use_case(2002)
+    assert blocked.result is AccessRequestResult.COOLDOWN
+    assert blocked.cooldown_minutes > 0
+
+    clock.set(clock.now() + timedelta(minutes=11))
+    allowed = await use_case(2002)
+    assert allowed.result is AccessRequestResult.CREATED
+
+
+async def test_ban_adds_to_banned_users(
+    db: SqliteDatabase,
+    clock: FixedClock,
+    notifier: RecordingNotifier,
+) -> None:
+    await _inactive_user(db, clock)
+    request = (await RequestAccessUseCase(db, clock, notifier)(2002)).request
+    assert request is not None
+    outcome = await ResolveAccessRequestUseCase(db, clock).ban(request.id, 999)
+    assert outcome.decision is AccessDecision.BANNED
+    assert await db.banned_users.get(2002) is not None
+    user = await db.users.get(2002)
+    assert user is not None and not user.is_active
+    assert (await RequestAccessUseCase(db, clock, notifier)(2002)).result is AccessRequestResult.BANNED
+
+
+async def test_request_access_edge_cases(
+    db: SqliteDatabase,
+    clock: FixedClock,
+    notifier: RecordingNotifier,
+) -> None:
+    use_case = RequestAccessUseCase(db, clock, notifier)
+    assert (await use_case(424242)).result is AccessRequestResult.UNKNOWN
+
+    await db.users.create(
+        make_profile(user_id=3003),
+        role=UserRole.USER,
+        timezone="Europe/Minsk",
+        now=clock.now(),
+    )
+    assert (await use_case(3003)).result is AccessRequestResult.ALREADY_ACTIVE
+
+
+async def test_resolve_edge_cases(
+    db: SqliteDatabase,
+    clock: FixedClock,
+    notifier: RecordingNotifier,
+) -> None:
+    resolve = ResolveAccessRequestUseCase(db, clock)
+    assert (await resolve.approve(999, 1)).decision is AccessDecision.NOT_FOUND
+
+    await _inactive_user(db, clock)
+    request = (await RequestAccessUseCase(db, clock, notifier)(2002)).request
+    assert request is not None
+    assert (await resolve.approve(request.id, 999)).decision is AccessDecision.APPROVED
+    assert (await resolve.approve(request.id, 999)).decision is AccessDecision.ALREADY_DECIDED
+    assert (await resolve.reject(request.id, 999)).decision is AccessDecision.ALREADY_DECIDED
+
+    admin = make_profile(user_id=999999, chat_id=999999)
+    start = StartUserUseCase(db, clock, admin_chat_id=999999, default_timezone="Europe/Minsk")
+    await start(admin)
+    await db.users.set_active(admin.user_id, False, clock.now())
+    admin_request = await db.access_requests.create(admin.user_id, clock.now())
+    assert (await resolve.ban(admin_request.id, 999)).decision is AccessDecision.FORBIDDEN
+
+
+async def test_admin_is_always_active_and_cannot_be_banned(
+    db: SqliteDatabase,
+    clock: FixedClock,
+) -> None:
+    admin = make_profile(user_id=999999, chat_id=999999)
+    start = StartUserUseCase(db, clock, admin_chat_id=999999, default_timezone="Europe/Minsk")
+    outcome = await start(admin)
+    assert outcome.user.role is UserRole.ADMIN
+    assert outcome.user.is_active
+    assert await IsUserActiveUseCase(db, admin_chat_id=999999)(999999)
+    assert await BanUserUseCase(db, clock, admin_chat_id=999999)(999999) is None
+    assert await IsUserActiveUseCase(db, admin_chat_id=999999)(999999)
