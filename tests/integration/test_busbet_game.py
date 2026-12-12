@@ -8,6 +8,7 @@ import pytest
 import pytest_asyncio
 import structlog
 from aiogram import Dispatcher
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.methods import SendWidget
 from aiogram.test import Blueprint, default_blueprint, detach_router
@@ -177,6 +178,26 @@ async def test_game_command_reports_widget_failure(
     await bot_user.send("/game")
 
     assert any("билет" in text.lower() for text in _texts(bot_chat))
+
+
+async def test_game_command_explains_telegram_widget_restriction(
+    bot_user,
+    bot_chat,
+    bot_env,
+    app_container: Container,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def restricted(*args, **kwargs):
+        raise TelegramBadRequest(
+            method=SendWidget(chat_id=0, html="<b>probe</b>"),
+            message="Bad Request: INPUT_MEDIA_WIDGET_NOT_ALLOWED",
+        )
+
+    monkeypatch.setattr(type(app_container.bot), "send_widget", restricted)
+
+    await bot_user.send("/game")
+
+    assert any("HTML-виджеты" in text for text in _texts(bot_chat))
 
 
 async def test_anonymous_start_keeps_access_policy(

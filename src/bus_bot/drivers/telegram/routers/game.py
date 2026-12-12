@@ -8,6 +8,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
 
 from bus_bot.drivers.telegram.filters import AllowedUserFilter
+from bus_bot.ports.widgets import WidgetDelivery
 
 if TYPE_CHECKING:
     from bus_bot.bootstrap import Container
@@ -18,6 +19,8 @@ router = Router(name="game")
 @router.message(Command("game"), AllowedUserFilter())
 async def game(message: Message, state: FSMContext, container: Container) -> None:
     await state.clear()
-    if await container.widgets.send(message.chat.id):
+    delivery = await container.widgets.send(message.chat.id)
+    if delivery is WidgetDelivery.SENT:
         return
-    await message.answer(container.catalog.get("game_failed"), disable_notification=True)
+    key = "game_unavailable" if delivery is WidgetDelivery.UNAVAILABLE else "game_failed"
+    await message.answer(container.catalog.get(key), disable_notification=True)

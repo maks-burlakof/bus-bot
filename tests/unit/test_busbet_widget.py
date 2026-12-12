@@ -6,6 +6,9 @@ from types import SimpleNamespace
 from typing import cast
 
 from aiogram import Bot
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.methods import SendWidget
+from structlog.testing import capture_logs
 
 from bus_bot.adapters.telegram.widgets import (
     COMPRESSED_LIMIT,
@@ -16,6 +19,7 @@ from bus_bot.adapters.telegram.widgets import (
     load_busbet_html,
 )
 from bus_bot.drivers.telegram.commands import GAME_DESCRIPTION, default_commands
+from bus_bot.ports.widgets import WidgetDelivery
 
 PREDICTIONS = (
     "Тебе достанется место у окна.",
@@ -144,7 +148,7 @@ def test_confetti_is_not_gated_by_rarity() -> None:
 
 async def test_send_passes_html_and_chat() -> None:
     bot, widget = make_bot()
-    assert await widget.send(42) is True
+    assert await widget.send(42) is WidgetDelivery.SENT
     assert len(bot.calls) == 1
     call = bot.calls[0]
     assert call["chat_id"] == 42
@@ -154,14 +158,54 @@ async def test_send_passes_html_and_chat() -> None:
 
 async def test_send_swallows_telegram_errors() -> None:
     bot, widget = make_bot(error=RuntimeError("telegram is down"))
-    assert await widget.send(42) is False
+    assert await widget.send(42) is WidgetDelivery.FAILED
     assert len(bot.calls) == 1
+
+
+async def test_send_reports_telegram_widget_restriction() -> None:
+    error = TelegramBadRequest(
+        method=SendWidget(chat_id=42, html="<b>probe</b>"),
+        message="Bad Request: INPUT_MEDIA_WIDGET_NOT_ALLOWED",
+    )
+    _bot, widget = make_bot(error=error)
+    with capture_logs() as logs:
+        result = await widget.send(42)
+    assert result is WidgetDelivery.UNAVAILABLE
+    events = [entry for entry in logs if entry["event"] == "busbet.widgets_disabled"]
+    assert events
+    assert events[0]["error"] == "TelegramBadRequest"
+    assert events[0]["detail"].endswith("INPUT_MEDIA_WIDGET_NOT_ALLOWED")
+
+
+async def test_send_logs_telegram_description() -> None:
+    error = TelegramBadRequest(
+        method=SendWidget(chat_id=42, html="<b>probe</b>"),
+        message="Bad Request: chat not found",
+    )
+    _bot, widget = make_bot(error=error)
+    with capture_logs() as logs:
+        result = await widget.send(42)
+    assert result is WidgetDelivery.FAILED
+    event = next(entry for entry in logs if entry["event"] == "busbet.send_failed")
+    assert "chat not found" in event["detail"]
+
+
+async def test_send_redacts_token_in_error_detail() -> None:
+    token = "123456789:AAHfakeTOKENfakeTOKENfakeTOKEN12345"
+    error = RuntimeError(f"request to https://api.telegram.org/bot{token}/sendWidget failed")
+    _bot, widget = make_bot(error=error)
+    with capture_logs() as logs:
+        result = await widget.send(42)
+    assert result is WidgetDelivery.FAILED
+    event = next(entry for entry in logs if entry["event"] == "busbet.send_failed")
+    assert token not in event["detail"]
+    assert "<redacted>" in event["detail"]
 
 
 async def test_send_rejects_raw_overflow() -> None:
     bot = RecordingBot()
     widget = BusBetWidget(cast(Bot, bot), html_loader=lambda: "x" * (RAW_LIMIT + 1))
-    assert await widget.send(42) is False
+    assert await widget.send(42) is WidgetDelivery.FAILED
     assert bot.calls == []
 
 
@@ -171,7 +215,7 @@ async def test_send_rejects_compressed_overflow() -> None:
     assert compressed_size(payload) > COMPRESSED_LIMIT
     bot = RecordingBot()
     widget = BusBetWidget(cast(Bot, bot), html_loader=lambda: payload)
-    assert await widget.send(42) is False
+    assert await widget.send(42) is WidgetDelivery.FAILED
     assert bot.calls == []
 
 
@@ -182,7 +226,7 @@ async def test_send_handles_loader_errors() -> None:
         raise OSError("resource is missing")
 
     widget = BusBetWidget(cast(Bot, bot), html_loader=broken_loader)
-    assert await widget.send(42) is False
+    assert await widget.send(42) is WidgetDelivery.FAILED
     assert bot.calls == []
 
 
