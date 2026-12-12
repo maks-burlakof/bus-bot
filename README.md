@@ -52,6 +52,8 @@ database and Telegram are adapters behind ports.
 - favourite routes and recent search history;
 - access requests: an unregistered user asks the admin for access, the admin approves,
   rejects or bans them with one tap;
+- BUSBET mini-game: an interactive scratch ticket with 16 jokes, five rarities and
+  confetti, available via /game and from /start;
 - registration by an invite code made of three Russian words (`пиво-маршрутка-пятница`);
 - banned users are stored separately and the bot ignores their updates completely;
 - admin panel: users, ban, invite codes, database view, JSON logs, system status,
