@@ -1,0 +1,47 @@
+name: bus_bot_dev
+
+services:
+  bot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: dev
+    image: bus-bot:dev
+    env_file:
+      - path: .env
+        required: true
+    environment:
+      ENVIRONMENT: development
+      DB_BACKEND: sqlite
+      DATABASE_PATH: /data/users.db
+      LOG_DIR: /data/logs
+      TZ: Europe/Minsk
+    volumes:
+      - ./src:/app/src
+      - ./data:/data
+    user: "${UID:-1000}:${GID:-1000}"
+    init: true
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  tests:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: dev
+    image: bus-bot:dev
+    profiles: ["tools"]
+    command: ["pytest"]
+    environment:
+      ENVIRONMENT: test
+      TZ: Europe/Minsk
+      PYTEST_ADDOPTS: "--basetemp=/tmp/pytest_tmp -p no:cacheprovider"
+    volumes:
+      - ./src:/app/src
+      - ./tests:/app/tests
+    user: "${UID:-1000}:${GID:-1000}"
+    init: true

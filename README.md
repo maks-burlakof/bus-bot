@@ -78,6 +78,34 @@ The app migrates it automatically and keeps a timestamped backup next to the dat
 
 ### Local development
 
+Local development uses SQLite and the Compose services from `docker-compose.dev.yml`:
+
+- `bot` — the bot and scheduler with `src/` bind-mounted;
+- `tests` — one-shot pytest, mypy and ruff runner in the same dev image.
+
+Copy `.env.example` to `.env` if it does not exist, then set `BOT_TOKEN` and
+`ADMIN_CHAT_ID`, `ENVIRONMENT=development` and `COMPOSE_FILE=docker-compose.dev.yml`.
+The local `.env` keeps `DB_BACKEND=sqlite` and `DATABASE_PATH=data/users.db`.
+
+```bash
+cp .env.example .env                          # then edit as described above
+docker compose up --build bot                 # bot + scheduler
+docker compose logs -f bot
+docker compose run --rm tests                 # pytest
+docker compose run --rm tests mypy src        # typecheck
+docker compose run --rm tests ruff check src tests
+docker compose run --rm bot bus-bot-migrate   # apply SQLite migrations manually
+docker compose down
+```
+
+The services run as UID/GID `1000:1000` by default (override `UID`/`GID` if needed) and
+store SQLite and logs in `./data` (`./data/users.db` and `./data/logs`). `src/` and
+`tests/` are mounted from the host, so
+restart `bot` after code changes (`docker compose restart bot`) and rebuild the image
+(`docker compose build`) after changing dependencies in `pyproject.toml` or `uv.lock`.
+
+Alternatively, run the app directly on the host with `uv`:
+
 ```bash
 uv sync
 uv run pre-commit install
