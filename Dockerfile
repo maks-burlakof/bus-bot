@@ -18,6 +18,27 @@ COPY src ./src
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev
 
+FROM builder AS dev
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PATH="/app/.venv/bin:${PATH}" \
+    TZ=Europe/Minsk \
+    HOME=/tmp \
+    MYPY_CACHE_DIR=/tmp/mypy_cache \
+    RUFF_CACHE_DIR=/tmp/ruff_cache \
+    COVERAGE_FILE=/tmp/.coverage
+
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen
+
+RUN mkdir -p /data /app/logs
+
+CMD ["python", "-m", "bus_bot"]
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD ["python", "-m", "bus_bot.healthcheck"]
+
 FROM python:3.15-slim AS runtime
 
 ENV PYTHONUNBUFFERED=1 \

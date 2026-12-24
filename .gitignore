@@ -23,7 +23,8 @@ build/
 
 # Runtime data
 .env
-data/
+data/*
+!data/.gitkeep
 logs/*.log
 logs/*.log.*
 *.db
