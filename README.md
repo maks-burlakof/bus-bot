@@ -49,6 +49,7 @@ database and Telegram are adapters behind ports.
 - ride search with prices and free seats;
 - reminders when a date appears in the schedule;
 - tracking of a specific departure and notification when seats appear;
+- auto-book: link an Atlasbus account via SMS, set the default passenger and let the bot book a tracked departure with cash payment when seats appear;
 - favourite routes and recent search history;
 - access requests: an unregistered user asks the admin for access, the admin approves,
   rejects or bans them with one tap;
@@ -126,6 +127,10 @@ uv run python -m bus_bot
 | `MONGODB_DATABASE` | `bus_bot` | MongoDB database name |
 | `ROUTEBY_BASE_URL` | `https://route.by` | route.by API base URL |
 | `ROUTEBY_FALLBACK_URLS` | `https://atlasbus.by` | comma-separated fallback domains |
+| `ATLAS_BASE_URL` | `https://atlasbus.by` | Atlasbus API base URL used for account linking and ordering |
+| `ATLAS_FIREBASE_API_KEY` | public web key | Firebase Web API key of the Atlasbus project |
+| `ATLAS_APP_VERSION` | `2.72.0` | Atlasbus web app version used for the SMS code signature |
+| `ATLAS_TOKEN_KEY` | development default | secret used to encrypt stored Atlasbus refresh tokens; set a long random value in production |
 | `LOG_LEVEL` | `INFO` | log level |
 | `LOG_DIR` | `logs` | JSON log directory |
 | `TIMEZONE` | `Europe/Minsk` | application timezone |

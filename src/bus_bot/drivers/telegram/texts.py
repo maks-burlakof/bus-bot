@@ -268,7 +268,40 @@ STATIC_MESSAGES: dict[str, tuple[str, ...]] = {
     "history_header": ("🕘 *История поиска:*",),
     "no_history": ("История поиска пуста.",),
     "notify_hint": ("Нажми на дату, чтобы проверить наличие рейсов, или ❌, чтобы удалить.",),
-    "track_hint": ("🔄 — проверить места, ❌ — удалить.",),
+    "track_hint": ("🔄 — проверить места, 🤖 — автобронирование, ❌ — удалить.",),
+    "autobook_unavailable": ("🤖 Автобронирование недоступно. Попроси администратора включить доступ.",),
+    "autobook_account_request": (
+        "Отправь номер телефона аккаунта Atlasbus в формате +375XXXXXXXXX.\nОтменить - /cancel",
+    ),
+    "autobook_phone_invalid": ("Не похоже на белорусский номер. Отправь номер в формате +375XXXXXXXXX.",),
+    "autobook_code_invalid": ("Неверный код. Проверь цифры и попробуй ещё раз.",),
+    "autobook_link_failed": ("Не удалось привязать аккаунт Atlasbus. Попробуй ещё раз позже.",),
+    "autobook_passenger_first_name": ("Введи имя пассажира для автобронирования.\nОтменить - /cancel",),
+    "autobook_passenger_last_name": ("Теперь введи фамилию пассажира.",),
+    "autobook_passenger_invalid": ("Имя и фамилия должны быть непустыми и не длиннее 64 символов.",),
+    "autobook_track_enabled": ("🤖 Автобронирование включено для этого рейса.",),
+    "autobook_track_disabled": ("🤖 Автобронирование выключено для этого рейса.",),
+    "autobook_track_not_allowed": ("Автобронирование отключено администратором.",),
+    "autobook_track_not_found": ("Рейс не найден.",),
+    "autobook_need_account": ("Сначала привяжи аккаунт Atlasbus, чтобы включить автобронирование.",),
+    "autobook_need_passenger": ("Сначала укажи пассажира для автобронирования.",),
+    "autobook_cancel_success": ("Бронь отменена.",),
+    "autobook_admin_tracks_disabled": (
+        "Администратор изменил настройки автобронирования — часть маршруток больше не "
+        "бронируется автоматически. Проверь раздел «Мои маршрутки».",
+    ),
+    "autobook_cancel_failed": ("Не удалось отменить бронь.",),
+    "autobook_cancel_not_found": ("Бронь не найдена.",),
+    "autobook_cancel_not_booked": ("Эта бронь уже не активна.",),
+    "autobook_cancelled_suffix": ("\n\n❌ Бронь отменена.",),
+    "autobook_back_menu": ("← Назад",),
+    "autobook_link_button": ("🔗 Привязать аккаунт",),
+    "autobook_relink_button": ("🔄 Перепривязать аккаунт",),
+    "autobook_passenger_button": ("👤 Указать пассажира",),
+    "autobook_passenger_edit_button": ("✏️ Изменить пассажира",),
+    "autobook_open_order": ("🚌 Открыть заказ",),
+    "autobook_cancel_button": ("❌ Отменить бронь",),
+    "autobook_notice": ("\n\n🤖 Автобронирование включено — бот пытается забронировать билет.",),
     "admin_panel": ("🛠 *Администрирование*\nВыбери раздел.",),
     "search_hint": ("Введи маршрут одной строкой: `Витебск Минск завтра`",),
     "feedback_failed": ("Не удалось отправить сообщение. Попробуй позже.",),
@@ -277,6 +310,23 @@ STATIC_MESSAGES: dict[str, tuple[str, ...]] = {
 }
 
 DYNAMIC_MESSAGES: dict[str, Callable[..., str]] = {
+    "autobook_code_sent": lambda phone, code_length: (
+        f"Код отправлен на {phone}. Введи {code_length}-значный код из SMS.\nОтменить - /cancel"
+    ),
+    "autobook_rate_limited": lambda seconds: (
+        f"Atlasbus просит подождать {seconds} сек. перед повторной отправкой кода."
+    ),
+    "autobook_linked": lambda phone: f"✅ Аккаунт Atlasbus привязан: {phone}",
+    "autobook_passenger_saved": lambda first, last: f"✅ Пассажир сохранён: {first} {last}",
+    "autobook_track_limit": lambda limit: f"Достигнут лимит треков с автобронированием: {limit}.",
+    "autobook_status": lambda enabled, account, passenger, count, limit: (
+        "<b>🤖 Автобронирование</b>\n\n"
+        f"Доступ: {'✅ включён' if enabled else '⛔ выключен'}\n"
+        f"Аккаунт Atlasbus: {account}\n"
+        f"Пассажир: {passenger}\n"
+        f"Треков с автобронированием: {count} из {limit}\n\n"
+        "Включить автобронирование для рейса можно кнопкой 🤖 в разделе «Мои маршрутки»."
+    ),
     "autobook_card": lambda name, user_id, enabled, limit, max_limit: (
         "<b>🤖 Автобронирование</b>\n\n"
         f"Пользователь: {name} (<code>{user_id}</code>)\n"

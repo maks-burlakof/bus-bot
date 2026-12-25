@@ -539,7 +539,13 @@ async def autobook_callback(
             limit=user.auto_book_track_limit,
         )
         if updated is not None:
-            user = updated
+            user = updated.user
+            if updated.disabled_track_ids:
+                with contextlib.suppress(Exception):
+                    await container.bot.send_message(
+                        user.chat_id,
+                        container.catalog.get("autobook_admin_tracks_disabled"),
+                    )
     elif action == "limit":
         new_limit = min(
             MAX_AUTO_BOOK_TRACK_LIMIT,
@@ -552,7 +558,13 @@ async def autobook_callback(
                 limit=new_limit,
             )
             if updated is not None:
-                user = updated
+                user = updated.user
+                if updated.disabled_track_ids:
+                    with contextlib.suppress(Exception):
+                        await container.bot.send_message(
+                            user.chat_id,
+                            container.catalog.get("autobook_admin_tracks_disabled"),
+                        )
     else:
         await callback.answer()
         return

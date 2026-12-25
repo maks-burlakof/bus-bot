@@ -12,6 +12,10 @@ from bus_bot.domain.models import (
     AccessRequest,
     AccessRequestStatus,
     Announcement,
+    AtlasAccount,
+    AtlasAccountStatus,
+    AutoBookOrder,
+    AutoBookOrderStatus,
     BannedUser,
     FavoriteRoute,
     FeedbackMessage,
@@ -19,6 +23,7 @@ from bus_bot.domain.models import (
     InviteCode,
     NotifyStatus,
     NotifySubscription,
+    PassengerProfile,
     SearchHistoryEntry,
     SystemState,
     SystemStateKey,
@@ -37,13 +42,19 @@ _USER_COLUMNS = (
 _NOTIFY_COLUMNS = "id, user_id, travel_date, status, created_at, notified_at"
 _TRACK_COLUMNS = (
     "id, user_id, travel_date, city_from, city_to, departure_time, status, "
-    "checks_count, last_checked_at, last_free_seats, last_price, created_at, updated_at, found_at"
+    "checks_count, last_checked_at, last_free_seats, last_price, created_at, updated_at, found_at, auto_book"
 )
 _SEARCH_COLUMNS = "id, user_id, travel_date, city_from, city_to, use_count, created_at, last_used_at"
 _FAVORITE_COLUMNS = "id, user_id, city_from, city_to, label, created_at"
 _INVITE_COLUMNS = "code, created_at, created_by, used_by, used_at, revoked_at"
 _ACCESS_COLUMNS = "id, user_id, status, created_at, decided_at, decided_by"
 _BANNED_COLUMNS = "user_id, banned_at, banned_by"
+_ATLAS_ACCOUNT_COLUMNS = "user_id, phone, atlas_user_id, status, created_at, updated_at, verified_at"
+_AUTO_BOOK_ORDER_COLUMNS = (
+    "id, user_id, track_id, atlas_order_id, ride_id, status, city_from, city_to, "
+    "travel_date, departure_time, passenger_name, pickup_stop, discharge_stop, "
+    "price, ticket_number, error, created_at, updated_at"
+)
 
 
 def _iso(value: datetime) -> str:
@@ -88,6 +99,9 @@ class SqliteDatabase:
         self._system = SqliteSystemStateRepository(self)
         self._feedback = SqliteFeedbackRepository(self)
         self._announcements = SqliteAnnouncementRepository(self)
+        self._atlas_accounts = SqliteAtlasAccountRepository(self)
+        self._passenger_profiles = SqlitePassengerProfileRepository(self)
+        self._auto_book_orders = SqliteAutoBookOrderRepository(self)
 
     @property
     def users(self) -> SqliteUserRepository:
@@ -132,6 +146,18 @@ class SqliteDatabase:
     @property
     def announcements(self) -> SqliteAnnouncementRepository:
         return self._announcements
+
+    @property
+    def atlas_accounts(self) -> SqliteAtlasAccountRepository:
+        return self._atlas_accounts
+
+    @property
+    def passenger_profiles(self) -> SqlitePassengerProfileRepository:
+        return self._passenger_profiles
+
+    @property
+    def auto_book_orders(self) -> SqliteAutoBookOrderRepository:
+        return self._auto_book_orders
 
     async def connect(self) -> None:
         if self._conn is not None:
@@ -305,6 +331,7 @@ def _track_from_row(row: aiosqlite.Row) -> TrackedRide:
         created_at=_dt(row["created_at"]),
         updated_at=_dt(row["updated_at"]),
         found_at=_dt(row["found_at"]) if row["found_at"] else None,
+        auto_book=_bool(int(row["auto_book"])),
     )
 
 
@@ -324,6 +351,7 @@ def _track_from_prefixed(row: aiosqlite.Row, prefix: str) -> TrackedRide:
         created_at=_dt(row[f"{prefix}created_at"]),
         updated_at=_dt(row[f"{prefix}updated_at"]),
         found_at=_dt(row[f"{prefix}found_at"]) if row[f"{prefix}found_at"] else None,
+        auto_book=_bool(int(row[f"{prefix}auto_book"])),
     )
 
 
@@ -755,6 +783,7 @@ class SqliteTrackRepository:
             "t.checks_count AS t_checks_count, t.last_checked_at AS t_last_checked_at, "
             "t.last_free_seats AS t_last_free_seats, t.last_price AS t_last_price, "
             "t.created_at AS t_created_at, t.updated_at AS t_updated_at, t.found_at AS t_found_at, "
+            "t.auto_book AS t_auto_book, "
             "u.user_id AS u_user_id, u.chat_id AS u_chat_id, u.username AS u_username, "
             "u.first_name AS u_first_name, u.last_name AS u_last_name, "
             "u.language_code AS u_language_code, u.is_active AS u_is_active, u.role AS u_role, "
@@ -863,7 +892,7 @@ class SqliteTrackRepository:
         if row is None:
             return None
         stamp = _iso(now)
-        if status is TrackStatus.FOUND:
+        if status in {TrackStatus.FOUND, TrackStatus.BOOKED}:
             await self._db.execute(
                 "UPDATE tracked_rides SET status = ?, updated_at = ?, found_at = ? WHERE id = ?",
                 (status.value, stamp, stamp, track_id),
@@ -946,6 +975,28 @@ class SqliteTrackRepository:
             "last_price = ?, updated_at = ? WHERE id = ?",
             (stamp, free_seats, price, stamp, track_id),
         )
+
+    async def set_auto_book(
+        self,
+        track_id: int,
+        user_id: int,
+        enabled: bool,
+        now: datetime,
+    ) -> TrackedRide | None:
+        updated = await self._db.execute_rowcount(
+            "UPDATE tracked_rides SET auto_book = ?, updated_at = ? WHERE id = ? AND user_id = ? AND status = 'active'",
+            (1 if enabled else 0, _iso(now), track_id, user_id),
+        )
+        if updated == 0:
+            return None
+        return await self.get(track_id)
+
+    async def count_active_auto_book(self, user_id: int) -> int:
+        row = await self._db.fetch_one(
+            "SELECT COUNT(*) AS count FROM tracked_rides WHERE user_id = ? AND status = 'active' AND auto_book = 1",
+            (user_id,),
+        )
+        return int(row["count"]) if row else 0
 
     async def count_active(self) -> int:
         row = await self._db.fetch_one("SELECT COUNT(*) AS count FROM tracked_rides WHERE status = 'active'")
@@ -1203,3 +1254,247 @@ class SqliteAnnouncementRepository:
             "UPDATE announcements SET sent_count = ?, failed_count = ? WHERE id = ?",
             (sent, failed, announcement_id),
         )
+
+
+def _atlas_account_from_row(row: aiosqlite.Row) -> AtlasAccount:
+    return AtlasAccount(
+        user_id=int(row["user_id"]),
+        phone=str(row["phone"]),
+        atlas_user_id=int(row["atlas_user_id"]) if row["atlas_user_id"] is not None else None,
+        status=AtlasAccountStatus(row["status"]),
+        created_at=_dt(row["created_at"]),
+        updated_at=_dt(row["updated_at"]),
+        verified_at=_dt(row["verified_at"]) if row["verified_at"] else None,
+    )
+
+
+def _passenger_profile_from_row(row: aiosqlite.Row) -> PassengerProfile:
+    return PassengerProfile(
+        user_id=int(row["user_id"]),
+        first_name=str(row["first_name"]),
+        last_name=str(row["last_name"]),
+        created_at=_dt(row["created_at"]),
+        updated_at=_dt(row["updated_at"]),
+    )
+
+
+def _auto_book_order_from_row(row: aiosqlite.Row) -> AutoBookOrder:
+    return AutoBookOrder(
+        id=int(row["id"]),
+        user_id=int(row["user_id"]),
+        track_id=int(row["track_id"]) if row["track_id"] is not None else None,
+        atlas_order_id=str(row["atlas_order_id"]),
+        ride_id=str(row["ride_id"]),
+        status=AutoBookOrderStatus(row["status"]),
+        city_from=str(row["city_from"]),
+        city_to=str(row["city_to"]),
+        travel_date=_date(row["travel_date"]) if row["travel_date"] else None,
+        departure_time=_time(row["departure_time"]) if row["departure_time"] else None,
+        passenger_name=str(row["passenger_name"]),
+        pickup_stop=str(row["pickup_stop"]),
+        discharge_stop=str(row["discharge_stop"]),
+        price=int(row["price"]),
+        ticket_number=row["ticket_number"],
+        error=row["error"],
+        created_at=_dt(row["created_at"]),
+        updated_at=_dt(row["updated_at"]),
+    )
+
+
+class SqliteAtlasAccountRepository:
+    def __init__(self, db: SqliteDatabase) -> None:
+        self._db = db
+
+    async def get(self, user_id: int) -> AtlasAccount | None:
+        row = await self._db.fetch_one(
+            f"SELECT {_ATLAS_ACCOUNT_COLUMNS} FROM atlas_accounts WHERE user_id = ?",
+            (user_id,),
+        )
+        return _atlas_account_from_row(row) if row else None
+
+    async def get_refresh_token(self, user_id: int) -> str | None:
+        row = await self._db.fetch_one(
+            "SELECT refresh_token FROM atlas_accounts WHERE user_id = ?",
+            (user_id,),
+        )
+        return str(row["refresh_token"]) if row else None
+
+    async def upsert(
+        self,
+        user_id: int,
+        *,
+        phone: str,
+        atlas_user_id: int | None,
+        refresh_token: str,
+        now: datetime,
+    ) -> AtlasAccount:
+        stamp = _iso(now)
+        await self._db.execute(
+            "INSERT INTO atlas_accounts "
+            "(user_id, phone, atlas_user_id, refresh_token, status, created_at, updated_at, verified_at) "
+            "VALUES (?, ?, ?, ?, 'active', ?, ?, ?) "
+            "ON CONFLICT(user_id) DO UPDATE SET phone = excluded.phone, "
+            "atlas_user_id = excluded.atlas_user_id, refresh_token = excluded.refresh_token, "
+            "status = 'active', updated_at = excluded.updated_at, verified_at = excluded.verified_at",
+            (user_id, phone, atlas_user_id, refresh_token, stamp, stamp, stamp),
+        )
+        account = await self.get(user_id)
+        if account is None:
+            raise RuntimeError("Failed to save atlas account")
+        return account
+
+    async def update_tokens(
+        self,
+        user_id: int,
+        *,
+        refresh_token: str,
+        atlas_user_id: int | None,
+        now: datetime,
+    ) -> AtlasAccount | None:
+        await self._db.execute(
+            "UPDATE atlas_accounts SET refresh_token = ?, atlas_user_id = COALESCE(?, atlas_user_id), "
+            "updated_at = ? WHERE user_id = ?",
+            (refresh_token, atlas_user_id, _iso(now), user_id),
+        )
+        return await self.get(user_id)
+
+    async def set_status(
+        self,
+        user_id: int,
+        status: AtlasAccountStatus,
+        now: datetime,
+    ) -> AtlasAccount | None:
+        await self._db.execute(
+            "UPDATE atlas_accounts SET status = ?, updated_at = ? WHERE user_id = ?",
+            (status.value, _iso(now), user_id),
+        )
+        return await self.get(user_id)
+
+    async def delete(self, user_id: int) -> bool:
+        count = await self._db.execute_rowcount("DELETE FROM atlas_accounts WHERE user_id = ?", (user_id,))
+        return count > 0
+
+
+class SqlitePassengerProfileRepository:
+    def __init__(self, db: SqliteDatabase) -> None:
+        self._db = db
+
+    async def get(self, user_id: int) -> PassengerProfile | None:
+        row = await self._db.fetch_one(
+            "SELECT user_id, first_name, last_name, created_at, updated_at FROM passenger_profiles WHERE user_id = ?",
+            (user_id,),
+        )
+        return _passenger_profile_from_row(row) if row else None
+
+    async def save(
+        self,
+        user_id: int,
+        first_name: str,
+        last_name: str,
+        now: datetime,
+    ) -> PassengerProfile:
+        stamp = _iso(now)
+        await self._db.execute(
+            "INSERT INTO passenger_profiles (user_id, first_name, last_name, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET first_name = excluded.first_name, "
+            "last_name = excluded.last_name, updated_at = excluded.updated_at",
+            (user_id, first_name, last_name, stamp, stamp),
+        )
+        profile = await self.get(user_id)
+        if profile is None:
+            raise RuntimeError("Failed to save passenger profile")
+        return profile
+
+    async def delete(self, user_id: int) -> bool:
+        count = await self._db.execute_rowcount(
+            "DELETE FROM passenger_profiles WHERE user_id = ?",
+            (user_id,),
+        )
+        return count > 0
+
+
+class SqliteAutoBookOrderRepository:
+    def __init__(self, db: SqliteDatabase) -> None:
+        self._db = db
+
+    async def create(
+        self,
+        user_id: int,
+        *,
+        track_id: int | None,
+        atlas_order_id: str,
+        ride_id: str,
+        status: AutoBookOrderStatus,
+        city_from: str,
+        city_to: str,
+        travel_date: date | None,
+        departure_time: time | None,
+        passenger_name: str,
+        pickup_stop: str,
+        discharge_stop: str,
+        price: int,
+        ticket_number: str | None,
+        error: str | None,
+        now: datetime,
+    ) -> AutoBookOrder:
+        stamp = _iso(now)
+        order_id = await self._db.insert(
+            "INSERT INTO auto_book_orders (user_id, track_id, atlas_order_id, ride_id, status, "
+            "city_from, city_to, travel_date, departure_time, passenger_name, pickup_stop, "
+            "discharge_stop, price, ticket_number, error, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                user_id,
+                track_id,
+                atlas_order_id,
+                ride_id,
+                status.value,
+                city_from,
+                city_to,
+                travel_date.isoformat() if travel_date else None,
+                departure_time.strftime("%H:%M") if departure_time else None,
+                passenger_name,
+                pickup_stop,
+                discharge_stop,
+                price,
+                ticket_number,
+                error,
+                stamp,
+                stamp,
+            ),
+        )
+        order = await self.get(order_id)
+        if order is None:
+            raise RuntimeError("Failed to create auto-book order")
+        return order
+
+    async def get(self, order_id: int) -> AutoBookOrder | None:
+        row = await self._db.fetch_one(
+            f"SELECT {_AUTO_BOOK_ORDER_COLUMNS} FROM auto_book_orders WHERE id = ?",
+            (order_id,),
+        )
+        return _auto_book_order_from_row(row) if row else None
+
+    async def update_status(
+        self,
+        order_id: int,
+        status: AutoBookOrderStatus,
+        *,
+        ticket_number: str | None = None,
+        error: str | None = None,
+        now: datetime,
+    ) -> AutoBookOrder | None:
+        await self._db.execute(
+            "UPDATE auto_book_orders SET status = ?, ticket_number = COALESCE(?, ticket_number), "
+            "error = ?, updated_at = ? WHERE id = ?",
+            (status.value, ticket_number, error, _iso(now), order_id),
+        )
+        return await self.get(order_id)
+
+    async def get_booked_for_track(self, track_id: int) -> AutoBookOrder | None:
+        row = await self._db.fetch_one(
+            f"SELECT {_AUTO_BOOK_ORDER_COLUMNS} FROM auto_book_orders "
+            "WHERE track_id = ? AND status = 'booked' ORDER BY id DESC LIMIT 1",
+            (track_id,),
+        )
+        return _auto_book_order_from_row(row) if row else None

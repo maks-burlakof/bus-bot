@@ -20,6 +20,7 @@ class NotifyStatus(StrEnum):
 class TrackStatus(StrEnum):
     ACTIVE = "active"
     FOUND = "found"
+    BOOKED = "booked"
     EXPIRED = "expired"
     CANCELLED = "cancelled"
 
@@ -109,6 +110,7 @@ class TrackedRide:
     created_at: datetime
     updated_at: datetime
     found_at: datetime | None
+    auto_book: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,6 +199,8 @@ class Ride:
     departure_stops: tuple[Stop, ...]
     arrival_stops: tuple[Stop, ...]
     status: str
+    ride_id: str = ""
+    operator_id: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -223,3 +227,56 @@ class Announcement:
 class TrackedRideView:
     ride: TrackedRide
     same_count: int
+
+
+class AtlasAccountStatus(StrEnum):
+    ACTIVE = "active"
+    EXPIRED = "expired"
+
+
+@dataclass(frozen=True, slots=True)
+class AtlasAccount:
+    user_id: int
+    phone: str
+    atlas_user_id: int | None
+    status: AtlasAccountStatus
+    created_at: datetime
+    updated_at: datetime
+    verified_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class PassengerProfile:
+    user_id: int
+    first_name: str
+    last_name: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class AutoBookOrderStatus(StrEnum):
+    BOOKED = "booked"
+    CANCELLED = "cancelled"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True, slots=True)
+class AutoBookOrder:
+    id: int
+    user_id: int
+    track_id: int | None
+    atlas_order_id: str
+    ride_id: str
+    status: AutoBookOrderStatus
+    city_from: str
+    city_to: str
+    travel_date: date | None
+    departure_time: time | None
+    passenger_name: str
+    pickup_stop: str
+    discharge_stop: str
+    price: int
+    ticket_number: str | None
+    error: str | None
+    created_at: datetime
+    updated_at: datetime

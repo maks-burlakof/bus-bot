@@ -11,7 +11,9 @@ from bus_bot.domain.models import FavoriteRoute, NotifySubscription, Ride, Track
 from bus_bot.drivers.telegram.callbacks import (
     AccessCB,
     AdminCB,
+    AtlasCB,
     AutoBookCB,
+    AutoBookOrderCB,
     CalendarCB,
     CityCB,
     ConfirmCB,
@@ -342,6 +344,10 @@ def track_keyboard(views: list[TrackedRideView]) -> InlineKeyboardMarkup:
                 callback_data=TrackCB(action="check", track_id=view.ride.id).pack(),
             ),
             InlineKeyboardButton(
+                text="🤖✅" if view.ride.auto_book else "🤖",
+                callback_data=TrackCB(action="autobook", track_id=view.ride.id).pack(),
+            ),
+            InlineKeyboardButton(
                 text="❌",
                 callback_data=TrackCB(action="delete", track_id=view.ride.id).pack(),
             ),
@@ -388,10 +394,52 @@ def more_keyboard(is_admin: bool) -> InlineKeyboardMarkup:
     builder.button(text="📂 О проекте", callback_data=MenuCB(action="description"))
     builder.button(text="❓ FAQ", callback_data=MenuCB(action="faq"))
     builder.button(text="📡 Обратная связь", callback_data=MenuCB(action="feedback"))
+    builder.button(text="🤖 Автобронирование", callback_data=MenuCB(action="autobook"))
     if is_admin:
         builder.button(text="🛠 Админ", callback_data=MenuCB(action="admin"))
     builder.button(text="← Назад", callback_data=MenuCB(action="menu"))
-    builder.adjust(2, 2, 1)
+    builder.adjust(2, 2, 2, 1)
+    return builder.as_markup()
+
+
+def more_back_keyboard() -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(text="← Назад", callback_data=MenuCB(action="more"))
+    return builder.as_markup()
+
+
+def autobook_menu_keyboard(*, linked: bool, passenger_set: bool) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(
+            text="🔄 Перепривязать аккаунт" if linked else "🔗 Привязать аккаунт",
+            callback_data=AtlasCB(action="link").pack(),
+        )
+    )
+    builder.row(
+        InlineKeyboardButton(
+            text="✏️ Изменить пассажира" if passenger_set else "👤 Указать пассажира",
+            callback_data=AtlasCB(action="passenger").pack(),
+        )
+    )
+    builder.row(
+        InlineKeyboardButton(
+            text="← Назад",
+            callback_data=MenuCB(action="more").pack(),
+        )
+    )
+    return builder.as_markup()
+
+
+def auto_book_success_keyboard(order_id: int, order_url: str) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(text="🚌 Открыть заказ", url=order_url),
+        InlineKeyboardButton(
+            text="❌ Отменить бронь",
+            callback_data=AutoBookOrderCB(action="cancel", order_id=order_id).pack(),
+        ),
+    )
     return builder.as_markup()
 
 

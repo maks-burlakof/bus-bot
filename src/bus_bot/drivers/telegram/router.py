@@ -5,6 +5,7 @@ from aiogram import Router
 from bus_bot.drivers.telegram.routers import (
     access,
     admin,
+    autobook,
     calendar,
     cities,
     confirm,
@@ -28,6 +29,7 @@ def build_root_router() -> Router:
     root.include_router(track.router)
     root.include_router(search.router)
     root.include_router(admin.router)
+    root.include_router(autobook.router)
     root.include_router(confirm.router)
     root.include_router(fallback.router)
     return root

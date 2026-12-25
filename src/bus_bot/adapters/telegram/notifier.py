@@ -4,9 +4,18 @@ from typing import Any
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError
 
-from bus_bot.domain.models import TrackedRide, User
-from bus_bot.drivers.telegram.formatters import format_notify_notification, format_track_notification
-from bus_bot.drivers.telegram.keyboards import access_request_keyboard, buy_ticket_reminder_keyboard
+from bus_bot.domain.models import AutoBookOrder, TrackedRide, User
+from bus_bot.drivers.telegram.formatters import (
+    format_auto_book_failure,
+    format_auto_book_success,
+    format_notify_notification,
+    format_track_notification,
+)
+from bus_bot.drivers.telegram.keyboards import (
+    access_request_keyboard,
+    auto_book_success_keyboard,
+    buy_ticket_reminder_keyboard,
+)
 from bus_bot.drivers.telegram.texts import MessageCatalog
 from bus_bot.ports.notifier import DeliveryResult
 
@@ -49,12 +58,39 @@ class AiogramNotifier:
         user: User,
         track: TrackedRide,
         ticket_url: str,
+        *,
+        auto_book: bool = False,
     ) -> DeliveryResult:
         return await self._send(
             user.chat_id,
-            format_track_notification(track),
+            format_track_notification(track, auto_book=auto_book),
             parse_mode="Markdown",
             reply_markup=buy_ticket_reminder_keyboard(ticket_url),
+        )
+
+    async def send_auto_book_failure(
+        self,
+        user: User,
+        track: TrackedRide,
+        error: str,
+    ) -> DeliveryResult:
+        return await self._send(
+            user.chat_id,
+            format_auto_book_failure(track, error),
+            parse_mode="HTML",
+        )
+
+    async def send_auto_book_success(
+        self,
+        user: User,
+        order: AutoBookOrder,
+        order_url: str,
+    ) -> DeliveryResult:
+        return await self._send(
+            user.chat_id,
+            format_auto_book_success(order),
+            parse_mode="HTML",
+            reply_markup=auto_book_success_keyboard(order.id, order_url),
         )
 
     async def send_announcement(self, user: User, text: str) -> DeliveryResult:

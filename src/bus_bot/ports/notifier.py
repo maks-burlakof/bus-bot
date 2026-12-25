@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Protocol
 
-from bus_bot.domain.models import TrackedRide, User
+from bus_bot.domain.models import AutoBookOrder, TrackedRide, User
 
 
 @dataclass(frozen=True, slots=True)
@@ -19,6 +19,22 @@ class Notifier(Protocol):
         user: User,
         track: TrackedRide,
         ticket_url: str,
+        *,
+        auto_book: bool = False,
+    ) -> DeliveryResult: ...
+
+    async def send_auto_book_failure(
+        self,
+        user: User,
+        track: TrackedRide,
+        error: str,
+    ) -> DeliveryResult: ...
+
+    async def send_auto_book_success(
+        self,
+        user: User,
+        order: AutoBookOrder,
+        order_url: str,
     ) -> DeliveryResult: ...
 
     async def send_announcement(self, user: User, text: str) -> DeliveryResult: ...

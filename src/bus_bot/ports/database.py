@@ -6,12 +6,17 @@ from bus_bot.domain.models import (
     AccessRequest,
     AccessRequestStatus,
     Announcement,
+    AtlasAccount,
+    AtlasAccountStatus,
+    AutoBookOrder,
+    AutoBookOrderStatus,
     BannedUser,
     FavoriteRoute,
     FeedbackMessage,
     FeedbackStatus,
     InviteCode,
     NotifySubscription,
+    PassengerProfile,
     SearchHistoryEntry,
     SystemState,
     SystemStateKey,
@@ -221,6 +226,16 @@ class TrackRepository(Protocol):
         now: datetime,
     ) -> None: ...
 
+    async def set_auto_book(
+        self,
+        track_id: int,
+        user_id: int,
+        enabled: bool,
+        now: datetime,
+    ) -> TrackedRide | None: ...
+
+    async def count_active_auto_book(self, user_id: int) -> int: ...
+
     async def count_active(self) -> int: ...
 
     async def count_same_route(
@@ -296,6 +311,91 @@ class AnnouncementRepository(Protocol):
     async def update_counts(self, announcement_id: int, sent: int, failed: int) -> None: ...
 
 
+class AtlasAccountRepository(Protocol):
+    async def get(self, user_id: int) -> AtlasAccount | None: ...
+
+    async def get_refresh_token(self, user_id: int) -> str | None: ...
+
+    async def upsert(
+        self,
+        user_id: int,
+        *,
+        phone: str,
+        atlas_user_id: int | None,
+        refresh_token: str,
+        now: datetime,
+    ) -> AtlasAccount: ...
+
+    async def update_tokens(
+        self,
+        user_id: int,
+        *,
+        refresh_token: str,
+        atlas_user_id: int | None,
+        now: datetime,
+    ) -> AtlasAccount | None: ...
+
+    async def set_status(
+        self,
+        user_id: int,
+        status: AtlasAccountStatus,
+        now: datetime,
+    ) -> AtlasAccount | None: ...
+
+    async def delete(self, user_id: int) -> bool: ...
+
+
+class PassengerProfileRepository(Protocol):
+    async def get(self, user_id: int) -> PassengerProfile | None: ...
+
+    async def save(
+        self,
+        user_id: int,
+        first_name: str,
+        last_name: str,
+        now: datetime,
+    ) -> PassengerProfile: ...
+
+    async def delete(self, user_id: int) -> bool: ...
+
+
+class AutoBookOrderRepository(Protocol):
+    async def create(
+        self,
+        user_id: int,
+        *,
+        track_id: int | None,
+        atlas_order_id: str,
+        ride_id: str,
+        status: AutoBookOrderStatus,
+        city_from: str,
+        city_to: str,
+        travel_date: date | None,
+        departure_time: time | None,
+        passenger_name: str,
+        pickup_stop: str,
+        discharge_stop: str,
+        price: int,
+        ticket_number: str | None,
+        error: str | None,
+        now: datetime,
+    ) -> AutoBookOrder: ...
+
+    async def get(self, order_id: int) -> AutoBookOrder | None: ...
+
+    async def update_status(
+        self,
+        order_id: int,
+        status: AutoBookOrderStatus,
+        *,
+        ticket_number: str | None = None,
+        error: str | None = None,
+        now: datetime,
+    ) -> AutoBookOrder | None: ...
+
+    async def get_booked_for_track(self, track_id: int) -> AutoBookOrder | None: ...
+
+
 class Database(Protocol):
     @property
     def users(self) -> UserRepository: ...
@@ -329,6 +429,15 @@ class Database(Protocol):
 
     @property
     def announcements(self) -> AnnouncementRepository: ...
+
+    @property
+    def atlas_accounts(self) -> AtlasAccountRepository: ...
+
+    @property
+    def passenger_profiles(self) -> PassengerProfileRepository: ...
+
+    @property
+    def auto_book_orders(self) -> AutoBookOrderRepository: ...
 
     async def connect(self) -> None: ...
 

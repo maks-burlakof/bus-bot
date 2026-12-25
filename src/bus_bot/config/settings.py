@@ -22,6 +22,10 @@ class Settings(BaseSettings):
     mongodb_database: str = "bus_bot"
     routeby_base_url: str = "https://route.by"
     routeby_fallback_urls: str = "https://atlasbus.by"
+    atlas_base_url: str = "https://atlasbus.by"
+    atlas_firebase_api_key: str = "AIzaSyBVoZgNfRL-I8qapE6CK5AWzgz5ZDHk2-U"
+    atlas_app_version: str = "2.72.0"
+    atlas_token_key: SecretStr = SecretStr("dev-atlas-token-key")
     log_level: str = "INFO"
     log_dir: Path = Path("logs")
     timezone: str = "Europe/Minsk"

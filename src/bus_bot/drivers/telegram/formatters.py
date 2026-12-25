@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import TYPE_CHECKING
 
-from bus_bot.domain.models import Ride, TrackedRide
+from bus_bot.domain.models import AutoBookOrder, Ride, TrackedRide
 from bus_bot.domain.plural import plural
 
 if TYPE_CHECKING:
@@ -110,13 +110,48 @@ def format_track_body(track: TrackedRide) -> str:
     )
 
 
-def format_track_notification(track: TrackedRide) -> str:
-    return (
+def format_track_notification(track: TrackedRide, *, auto_book: bool = False) -> str:
+    text = (
         f"🔔 *Появились свободные места!*\n"
         f"📆 {format_date_long(track.travel_date)}\n"
         f"{track.city_from} → {track.city_to}\n"
         f"🕓 {track.departure_time.strftime('%H:%M')}\n\n"
         "Успей заказать!"
+    )
+    if auto_book:
+        text += "\n\n🤖 Автобронирование включено — бот пытается забронировать билет."
+    return text
+
+
+def format_auto_book_success(order: AutoBookOrder) -> str:
+    from html import escape
+
+    travel_date = format_date_long(order.travel_date) if order.travel_date else ""
+    departure_time = order.departure_time.strftime("%H:%M") if order.departure_time else ""
+    lines = [
+        "✅ <b>Билет забронирован автоматически!</b>",
+        f"🚌 {escape(order.city_from)} → {escape(order.city_to)}",
+        f"📆 {escape(travel_date)} в {departure_time}",
+        f"📍 Отправление: {escape(order.pickup_stop)}",
+        f"🏁 Прибытие: {escape(order.discharge_stop)}",
+        f"👤 Пассажир: {escape(order.passenger_name)}",
+        f"💰 Оплата: наличными водителю, {order.price} BYN",
+    ]
+    if order.ticket_number:
+        lines.append(f"🎫 Билет: <code>{escape(order.ticket_number)}</code>")
+    lines.append(f"🔖 Заказ: <code>{escape(order.atlas_order_id)}</code>")
+    return "\n".join(lines)
+
+
+def format_auto_book_failure(track: TrackedRide, error: str) -> str:
+    from html import escape
+
+    return (
+        "⚠️ <b>Не удалось автоматически забронировать билет</b>\n"
+        f"📆 {format_date_long(track.travel_date)}\n"
+        f"{escape(track.city_from)} → {escape(track.city_to)}\n"
+        f"🕓 {track.departure_time.strftime('%H:%M')}\n\n"
+        f"{escape(error)}"
     )
 
 

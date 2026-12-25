@@ -188,13 +188,13 @@ async def test_autobook_settings(db: SqliteDatabase, clock: FixedClock) -> None:
     use_case = SetAutoBookSettingsUseCase(db, clock)
     updated = await use_case(profile.user_id, enabled=True, limit=5)
     assert updated is not None
-    assert updated.auto_book_enabled
-    assert updated.auto_book_track_limit == 5
+    assert updated.user.auto_book_enabled
+    assert updated.user.auto_book_track_limit == 5
 
     updated = await use_case(profile.user_id, enabled=False, limit=0)
     assert updated is not None
-    assert not updated.auto_book_enabled
-    assert updated.auto_book_track_limit == 0
+    assert not updated.user.auto_book_enabled
+    assert updated.user.auto_book_track_limit == 0
 
     assert await use_case(424242, enabled=True, limit=1) is None
     with pytest.raises(ValueError):

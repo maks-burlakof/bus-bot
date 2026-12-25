@@ -5,7 +5,17 @@ from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
 
 from bus_bot.domain.errors import ProviderUnavailableError
-from bus_bot.domain.models import Ride, TelegramProfile, TrackedRide, User
+from bus_bot.domain.models import AutoBookOrder, Ride, TelegramProfile, TrackedRide, User
+from bus_bot.ports.atlas import (
+    AtlasOrderRequest,
+    AtlasOrderSummary,
+    AtlasRideBookingInfo,
+    AtlasStop,
+    AtlasTokens,
+    AtlasUser,
+    SavedPassenger,
+    SmsCodeRequested,
+)
 from bus_bot.ports.notifier import DeliveryResult
 
 
@@ -102,6 +112,9 @@ class FakeRideProvider:
 class RecordingNotifier:
     notify: list[tuple[User, date]] = field(default_factory=list)
     seats: list[tuple[User, TrackedRide, str]] = field(default_factory=list)
+    seats_auto_book: list[bool] = field(default_factory=list)
+    auto_book_failures: list[tuple[User, TrackedRide, str]] = field(default_factory=list)
+    auto_book_success: list[tuple[User, AutoBookOrder, str]] = field(default_factory=list)
     announcements: list[tuple[User, str]] = field(default_factory=list)
     feedback: list[tuple[User, str]] = field(default_factory=list)
     access: list[tuple[User, int]] = field(default_factory=list)
@@ -116,8 +129,29 @@ class RecordingNotifier:
         user: User,
         track: TrackedRide,
         ticket_url: str,
+        *,
+        auto_book: bool = False,
     ) -> DeliveryResult:
         self.seats.append((user, track, ticket_url))
+        self.seats_auto_book.append(auto_book)
+        return DeliveryResult(ok=True)
+
+    async def send_auto_book_failure(
+        self,
+        user: User,
+        track: TrackedRide,
+        error: str,
+    ) -> DeliveryResult:
+        self.auto_book_failures.append((user, track, error))
+        return DeliveryResult(ok=True)
+
+    async def send_auto_book_success(
+        self,
+        user: User,
+        order: AutoBookOrder,
+        order_url: str,
+    ) -> DeliveryResult:
+        self.auto_book_success.append((user, order, order_url))
         return DeliveryResult(ok=True)
 
     async def send_announcement(self, user: User, text: str) -> DeliveryResult:
@@ -135,3 +169,132 @@ class RecordingNotifier:
     async def send_admin_message(self, text: str) -> DeliveryResult:
         self.admin.append(text)
         return DeliveryResult(ok=True)
+
+
+@dataclass
+class FakeAtlasClient:
+    provider: str = "atlas"
+    code_requested: SmsCodeRequested = field(default_factory=lambda: SmsCodeRequested(code_length=4, next_message=30))
+    tokens: AtlasTokens = field(default_factory=lambda: AtlasTokens(id_token="id-token", refresh_token="refresh-token"))
+    refreshed_tokens: AtlasTokens | None = None
+    user: AtlasUser = field(default_factory=lambda: AtlasUser(atlas_user_id=7499803, phone="375256208392"))
+    saved_passengers: list[SavedPassenger] = field(default_factory=list)
+    booking_info: AtlasRideBookingInfo | None = None
+    order_id: str = "atlas-order-1"
+    order_summary: AtlasOrderSummary | None = None
+    request_code_error: Exception | None = None
+    verify_error: Exception | None = None
+    refresh_error: Exception | None = None
+    booking_error: Exception | None = None
+    create_error: Exception | None = None
+    confirm_error: Exception | None = None
+    get_order_error: Exception | None = None
+    cancel_error: Exception | None = None
+    calls: list[str] = field(default_factory=list)
+    phones_requested: list[str] = field(default_factory=list)
+    verified: list[tuple[str, str]] = field(default_factory=list)
+    order_requests: list[AtlasOrderRequest] = field(default_factory=list)
+    confirmed_orders: list[str] = field(default_factory=list)
+    canceled_orders: list[str] = field(default_factory=list)
+
+    async def get_auth_provider(self, phone: str) -> str:
+        self.calls.append("provider")
+        return self.provider
+
+    async def request_code(self, phone: str) -> SmsCodeRequested:
+        self.calls.append("request_code")
+        self.phones_requested.append(phone)
+        if self.request_code_error is not None:
+            raise self.request_code_error
+        return self.code_requested
+
+    async def verify_code(self, phone: str, code: str) -> AtlasTokens:
+        self.calls.append("verify_code")
+        self.verified.append((phone, code))
+        if self.verify_error is not None:
+            raise self.verify_error
+        return self.tokens
+
+    async def refresh_id_token(self, refresh_token: str) -> AtlasTokens:
+        self.calls.append("refresh")
+        if self.refresh_error is not None:
+            raise self.refresh_error
+        if refresh_token != self.tokens.refresh_token and self.refreshed_tokens is None:
+            raise AssertionError(f"Unexpected refresh token: {refresh_token}")
+        if self.refreshed_tokens is not None:
+            return self.refreshed_tokens
+        return self.tokens
+
+    async def get_user(self, id_token: str) -> AtlasUser:
+        self.calls.append("get_user")
+        return self.user
+
+    async def get_saved_passengers(self, id_token: str) -> list[SavedPassenger]:
+        self.calls.append("get_saved_passengers")
+        return list(self.saved_passengers)
+
+    async def get_booking_info(
+        self,
+        id_token: str,
+        *,
+        ride_id: str,
+        operator_id: str,
+        from_id: str,
+        to_id: str,
+        travel_date: date,
+    ) -> AtlasRideBookingInfo:
+        self.calls.append("get_booking_info")
+        if self.booking_error is not None:
+            raise self.booking_error
+        if self.booking_info is not None:
+            return self.booking_info
+        return AtlasRideBookingInfo(
+            ride_id=ride_id,
+            operator_id=operator_id,
+            book_fields=("phone", "name", "surname"),
+            pickup_stops=(AtlasStop(id="pickup-1", name="ЖД Вокзал"),),
+            discharge_stops=(AtlasStop(id="drop-1", name="Автовокзал"),),
+            seating_required=False,
+            seats=(),
+            default_ticket_type_code="ticket-type-1",
+            price=13,
+            payment_types=("cash",),
+        )
+
+    async def create_order(self, id_token: str, request: AtlasOrderRequest) -> str:
+        self.calls.append("create_order")
+        self.order_requests.append(request)
+        if self.create_error is not None:
+            raise self.create_error
+        return self.order_id
+
+    async def confirm_order(self, id_token: str, order_id: str, payment_type: str = "cash") -> None:
+        self.calls.append("confirm_order")
+        if self.confirm_error is not None:
+            raise self.confirm_error
+        self.confirmed_orders.append(order_id)
+
+    async def mark_waiting_confirmation(self, id_token: str, order_id: str) -> None:
+        self.calls.append("mark_waiting_confirmation")
+
+    async def get_order_summary(self, id_token: str, order_id: str) -> AtlasOrderSummary:
+        self.calls.append("get_order_summary")
+        if self.get_order_error is not None:
+            raise self.get_order_error
+        if self.order_summary is not None:
+            return self.order_summary
+        return AtlasOrderSummary(
+            order_id=order_id,
+            ticket_number="ims4:6197792",
+            price=13,
+            status="booked",
+        )
+
+    async def cancel_order(self, id_token: str, order_id: str) -> None:
+        self.calls.append("cancel_order")
+        if self.cancel_error is not None:
+            raise self.cancel_error
+        self.canceled_orders.append(order_id)
+
+    async def close(self) -> None:
+        return None

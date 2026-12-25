@@ -61,6 +61,15 @@ class AutoBookCB(CallbackData, prefix="autobook"):
     value: int = 0
 
 
+class AtlasCB(CallbackData, prefix="atlas"):
+    action: str
+
+
+class AutoBookOrderCB(CallbackData, prefix="abook"):
+    action: str
+    order_id: int = 0
+
+
 class AccessCB(CallbackData, prefix="access"):
     action: str
     request_id: int

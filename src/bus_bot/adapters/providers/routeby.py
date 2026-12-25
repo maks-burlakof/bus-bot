@@ -107,6 +107,8 @@ class RouteByRideProvider:
             departure_stops=_parse_stops(ride.get("dischargeStops")),
             arrival_stops=_parse_stops(ride.get("pickupStops")),
             status=str(ride.get("status") or ""),
+            ride_id=str(ride.get("rideId") or ride.get("id") or ""),
+            operator_id=str(ride.get("partner") or ""),
         )
 
     async def search(self, city_from: str, city_to: str, travel_date: date) -> list[Ride]:

@@ -25,6 +25,16 @@ class AutoBookStates(StatesGroup):
     waiting_for_user_id = State()
 
 
+class AtlasAuthStates(StatesGroup):
+    waiting_phone = State()
+    waiting_code = State()
+
+
+class PassengerProfileStates(StatesGroup):
+    waiting_first_name = State()
+    waiting_last_name = State()
+
+
 class ExitStates(StatesGroup):
     waiting_for_confirmation = State()
 
