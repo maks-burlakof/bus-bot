@@ -25,6 +25,7 @@ from bus_bot.drivers.telegram.callbacks import (
     CityCB,
     ConfirmCB,
     FavoriteCB,
+    LogsCB,
     MenuCB,
     NotifyCB,
     TimeCB,
@@ -765,15 +766,13 @@ def admin_keyboard() -> InlineKeyboardMarkup:
     builder.button(text="👥 Пользователи", callback_data=AdminCB(action="users"))
     builder.button(text="📨 Заявки", callback_data=AdminCB(action="access"))
     builder.button(text="🔐 Коды", callback_data=AdminCB(action="invites"))
-    builder.button(text="➕ Создать 10 кодов", callback_data=AdminCB(action="invites_create"))
-    builder.button(text="♻️ Пересоздать 10 кодов", callback_data=AdminCB(action="invites_prune"))
     builder.button(text="🗄 База данных", callback_data=AdminCB(action="db"))
     builder.button(text="⚙️ Система", callback_data=AdminCB(action="system"))
+    builder.button(text="📜 Логи", callback_data=AdminCB(action="logs"))
     builder.button(text="🔔 Объявление", callback_data=AdminCB(action="announcement"))
     builder.button(text="🧪 Тест", callback_data=AdminCB(action="test"))
-    builder.button(text="⛔️ Выключить", callback_data=AdminCB(action="exit"))
     builder.button(text="← Назад", callback_data=MenuCB(action="menu"))
-    builder.adjust(2, 2, 2, 2, 2, 1)
+    builder.adjust(2, 2, 2, 2, 1)
     return builder.as_markup()
 
 
@@ -794,8 +793,73 @@ def track_test_keyboard() -> InlineKeyboardMarkup:
 
 def system_keyboard() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    builder.button(text="🔄", callback_data=AdminCB(action="system_refresh"))
+    builder.button(text="🔄 Обновить", callback_data=AdminCB(action="system_refresh"))
+    builder.button(text="♻️ Перезагрузить", callback_data=AdminCB(action="restart"))
+    builder.button(text="⛔️ Выключить", callback_data=AdminCB(action="exit"))
     builder.button(text="← Назад", callback_data=MenuCB(action="admin"))
+    builder.adjust(1, 1, 1, 1)
+    return builder.as_markup()
+
+
+def logs_keyboard(level: str, page: int, total_pages: int) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    filters = (
+        ("all", "Все"),
+        ("debug", "DEBUG"),
+        ("info", "INFO"),
+        ("warning", "WARN"),
+        ("error", "ERROR"),
+        ("critical", "CRIT"),
+    )
+    for row_items in (filters[:3], filters[3:]):
+        builder.row(
+            *[
+                InlineKeyboardButton(
+                    text=f"✅ {label}" if level == value else label,
+                    callback_data=LogsCB(action="filter", level=value, page=0).pack(),
+                )
+                for value, label in row_items
+            ]
+        )
+    navigation: list[InlineKeyboardButton] = []
+    if page > 0:
+        navigation.append(
+            InlineKeyboardButton(
+                text="◀️",
+                callback_data=LogsCB(action="page", level=level, page=page - 1).pack(),
+            )
+        )
+    if page < total_pages - 1:
+        navigation.append(
+            InlineKeyboardButton(
+                text="▶️",
+                callback_data=LogsCB(action="page", level=level, page=page + 1).pack(),
+            )
+        )
+    if navigation:
+        builder.row(*navigation)
+    builder.row(
+        InlineKeyboardButton(
+            text="🔄 Обновить",
+            callback_data=LogsCB(action="refresh", level=level, page=page).pack(),
+        )
+    )
+    builder.row(
+        InlineKeyboardButton(
+            text="← В админку",
+            callback_data=MenuCB(action="admin").pack(),
+        )
+    )
+    return builder.as_markup()
+
+
+def restart_confirm_keyboard() -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(
+        text="✅ Да, перезагрузить",
+        callback_data=ConfirmCB(flow="restart", action="yes"),
+    )
+    builder.button(text="❌ Отмена", callback_data=AdminCB(action="system"))
     builder.adjust(2)
     return builder.as_markup()
 

@@ -46,6 +46,7 @@ from bus_bot.use_cases.auto_book import (
 from bus_bot.use_cases.database_view import GetDatabaseViewUseCase
 from bus_bot.use_cases.feedback import SubmitFeedbackUseCase
 from bus_bot.use_cases.invites import GenerateInviteCodesUseCase, ListInviteCodesUseCase, RegisterUserUseCase
+from bus_bot.use_cases.logs import ReadLogsUseCase
 from bus_bot.use_cases.notifications import (
     AddNotifyDateUseCase,
     CheckNotifyDateUseCase,
@@ -131,6 +132,7 @@ class Container:
         )
         self._atlas_cipher: TokenCipher = token_cipher or FernetTokenCipher(settings.atlas_token_key.get_secret_value())
         self.shutdown_event = asyncio.Event()
+        self.restart_event = asyncio.Event()
 
         self.start_user = StartUserUseCase(
             db,
@@ -208,6 +210,7 @@ class Container:
         self.submit_feedback = SubmitFeedbackUseCase(db, clock, notifier)
         self.send_announcement = SendAnnouncementUseCase(db, clock, notifier)
         self.database_view = GetDatabaseViewUseCase(db)
+        self.read_logs = ReadLogsUseCase(settings.resolved_log_file)
 
     async def startup(self) -> MigrationReport | None:
         report: MigrationReport | None = None

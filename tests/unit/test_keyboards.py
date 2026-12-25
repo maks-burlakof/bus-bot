@@ -21,6 +21,7 @@ from bus_bot.drivers.telegram.callbacks import (
     CalendarCB,
     CityCB,
     ConfirmCB,
+    LogsCB,
     MenuCB,
     NotifyCB,
     TimeCB,
@@ -50,11 +51,13 @@ from bus_bot.drivers.telegram.keyboards import (
     departure_time_keyboard,
     favorites_keyboard,
     invites_keyboard,
+    logs_keyboard,
     main_menu_keyboard,
     main_reply_keyboard,
     months_keyboard,
     more_keyboard,
     notify_keyboard,
+    restart_confirm_keyboard,
     search_results_keyboard,
     system_keyboard,
     track_keyboard,
@@ -270,7 +273,21 @@ def test_admin_keyboards() -> None:
     assert "👥 Пользователи" in admin_buttons
     assert "🤖 Автобронирование" not in admin_buttons
     assert "🚫 Забанить" not in admin_buttons
-    assert system_keyboard().inline_keyboard
+    assert "➕ Создать 10 кодов" not in admin_buttons
+    assert "♻️ Пересоздать 10 кодов" not in admin_buttons
+    assert "⛔️ Выключить" not in admin_buttons
+    assert "📜 Логи" in admin_buttons
+    invites_buttons = [button.text for row in invites_keyboard().inline_keyboard for button in row]
+    assert "➕ Создать 10 кодов" in invites_buttons
+    assert "♻️ Пересоздать 10 кодов" in invites_buttons
+    system_buttons = [button.text for row in system_keyboard().inline_keyboard for button in row]
+    assert "⛔️ Выключить" in system_buttons
+    assert "♻️ Перезагрузить" in system_buttons
+    restart_keyboard = restart_confirm_keyboard()
+    assert [button.text for row in restart_keyboard.inline_keyboard for button in row] == [
+        "✅ Да, перезагрузить",
+        "❌ Отмена",
+    ]
     assert confirm_keyboard("feedback", "Yes", "No").inline_keyboard
     user_confirm = confirm_keyboard("user_ban", "Да", "Нет", user_id=77, page=2)
     first_confirm = ConfirmCB.unpack(user_confirm.inline_keyboard[0][0].callback_data or "")
@@ -334,6 +351,31 @@ def test_admin_user_keyboard_actions() -> None:
     assert {"ask_approve", "ask_deny", "ask_ban"} <= pending_actions
 
 
+def test_logs_keyboard() -> None:
+    keyboard = logs_keyboard("error", 1, 3)
+    callbacks = [
+        LogsCB.unpack(button.callback_data)
+        for row in keyboard.inline_keyboard
+        for button in row
+        if button.callback_data and button.callback_data.startswith("logs:")
+    ]
+    assert {(item.action, item.level, item.page) for item in callbacks} == {
+        ("filter", "all", 0),
+        ("filter", "debug", 0),
+        ("filter", "info", 0),
+        ("filter", "warning", 0),
+        ("filter", "error", 0),
+        ("filter", "critical", 0),
+        ("page", "error", 0),
+        ("page", "error", 2),
+        ("refresh", "error", 1),
+    }
+    texts = [button.text for row in keyboard.inline_keyboard for button in row]
+    assert "✅ ERROR" in texts
+    assert "🔄 Обновить" in texts
+    assert "← В админку" in texts
+
+
 def test_callback_data_roundtrip() -> None:
     calendar = CalendarCB(flow="search", action="day", year=2026, month=12, day=10)
     assert CalendarCB.unpack(calendar.pack()) == calendar
@@ -367,3 +409,5 @@ def test_callback_data_roundtrip() -> None:
     confirm = ConfirmCB(flow="user_ban", action="yes", user_id=1001, page=3)
     assert ConfirmCB.unpack(confirm.pack()) == confirm
     assert ConfirmCB.unpack(ConfirmCB(flow="exit", action="yes").pack()).action == "yes"
+    logs = LogsCB(action="filter", level="warning", page=2)
+    assert LogsCB.unpack(logs.pack()) == logs

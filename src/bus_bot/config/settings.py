@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     bot_token: SecretStr = Field(validation_alias=AliasChoices("BOT_TOKEN", "TOKEN"))
     admin_chat_id: int = Field(validation_alias=AliasChoices("ADMIN_CHAT_ID", "ADMIN_ID"))
     database_path: Path = Path("data/users.db")
+    log_file: Path | None = None
     db_backend: Literal["sqlite", "mongodb"] = "sqlite"
     mongodb_url: str = "mongodb://localhost:27017"
     mongodb_database: str = "bus_bot"
@@ -42,6 +43,12 @@ class Settings(BaseSettings):
     def fallback_urls(self) -> tuple[str, ...]:
         urls = [item.strip() for item in self.routeby_fallback_urls.split(",") if item.strip()]
         return tuple(url for url in urls if url.rstrip("/") != self.routeby_base_url.rstrip("/"))
+
+    @property
+    def resolved_log_file(self) -> Path:
+        if self.log_file is not None:
+            return self.log_file
+        return self.database_path.parent / "logs" / "bot.jsonl"
 
     @property
     def tz(self) -> ZoneInfo:

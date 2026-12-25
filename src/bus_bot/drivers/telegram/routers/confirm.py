@@ -13,6 +13,7 @@ from bus_bot.drivers.telegram.keyboards import back_keyboard
 from bus_bot.drivers.telegram.routers.admin import (
     complete_announcement,
     complete_exit,
+    complete_restart,
     execute_user_status_action,
     render_user_settings_screen,
 )
@@ -26,7 +27,7 @@ router = Router(name="confirm")
 
 
 def _cancel_keyboard(flow: str, is_active_or_admin: bool) -> InlineKeyboardMarkup | None:
-    if flow in {"announcement", "exit"}:
+    if flow in {"announcement", "exit", "restart"}:
         return back_keyboard("admin")
     if is_active_or_admin:
         return back_keyboard("menu")
@@ -104,5 +105,9 @@ async def confirm_callback(
     if flow == "exit":
         await callback.answer()
         await complete_exit(screen, container)
+        return
+    if flow == "restart":
+        await callback.answer()
+        await complete_restart(screen, container)
         return
     await callback.answer(container.catalog.get("no_records"))

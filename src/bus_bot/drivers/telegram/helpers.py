@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from datetime import date, datetime
 from html import escape
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+from zoneinfo import ZoneInfo
 
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
@@ -28,7 +30,9 @@ from bus_bot.drivers.telegram.keyboards import (
 )
 from bus_bot.drivers.telegram.screen import callback_chat_id, show_screen
 from bus_bot.drivers.telegram.texts import MessageCatalog
+from bus_bot.tools.logs import ordered_field_keys
 from bus_bot.use_cases.database_view import UserDatabaseView
+from bus_bot.use_cases.logs import LogEntry
 from bus_bot.use_cases.users import AdminUserSummary
 
 if TYPE_CHECKING:
@@ -146,6 +150,16 @@ async def ensure_admin_callback(callback: CallbackQuery, container: Container) -
 
 USERS_PER_PAGE = 5
 USERS_PAGE_LIMIT = 3400
+LOGS_PER_PAGE = 6
+LOGS_PAGE_LIMIT = 3400
+_LOG_ICONS = {
+    "debug": "🐞",
+    "info": "ℹ️",
+    "warning": "⚠️",
+    "error": "⛔",
+    "critical": "🚨",
+    "raw": "📄",
+}
 
 
 def admin_user_status(summary: AdminUserSummary) -> tuple[str, str]:
@@ -292,6 +306,93 @@ def format_users_page(
     )
     if not body:
         return header + "\n\nПользователей пока нет."
+    return header + "\n\n" + body
+
+
+def _clip_log_text(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    if limit <= 1:
+        return "…"
+    return text[: limit - 1].rstrip() + "…"
+
+
+def _format_log_value(value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+
+
+def format_log_entry(entry: LogEntry, *, timezone: ZoneInfo) -> str:
+    if entry.raw is not None:
+        return f"📄 <b>RAW</b>\n<code>{escape(_clip_log_text(entry.raw, 1200))}</code>"
+    icon = _LOG_ICONS.get(entry.level, "ℹ️")
+    time_text = entry.timestamp.astimezone(timezone).strftime("%d.%m %H:%M:%S") if entry.timestamp is not None else "—"
+    header = f"{icon} <b>{escape(entry.level.upper())}</b> · <code>{time_text}</code>"
+    logger_name = entry.logger.removeprefix("bus_bot.")
+    if logger_name:
+        header += f" · <i>{escape(_clip_log_text(logger_name, 60))}</i>"
+    lines = [header]
+    if entry.event:
+        lines.append(f"<b>{escape(_clip_log_text(entry.event, 180))}</b>")
+    if entry.fields:
+        keys = ordered_field_keys(entry.fields)
+        parts: list[str] = []
+        for key in keys[:8]:
+            text = _clip_log_text(_format_log_value(entry.fields[key]), 120)
+            parts.append(f"<code>{escape(key)}={escape(text)}</code>")
+        field_line = " ".join(parts)
+        if len(keys) > 8:
+            field_line += f" <i>… +{len(keys) - 8}</i>"
+        lines.append(field_line)
+    if entry.exception:
+        lines.append(f"<pre>{escape(_clip_log_text(entry.exception.strip(), 700))}</pre>")
+    return "\n".join(lines)
+
+
+def paginate_log_entries(
+    entries: Sequence[LogEntry],
+    *,
+    timezone: ZoneInfo,
+    per_page: int = LOGS_PER_PAGE,
+    limit: int = LOGS_PAGE_LIMIT,
+) -> list[str]:
+    if not entries:
+        return [""]
+    pages: list[str] = []
+    current: list[str] = []
+    current_len = 0
+    for entry in entries:
+        block = format_log_entry(entry, timezone=timezone)
+        separator = 2 if current else 0
+        if current and (len(current) >= per_page or current_len + separator + len(block) > limit):
+            pages.append("\n\n".join(current))
+            current = []
+            current_len = 0
+            separator = 0
+        current.append(block)
+        current_len += separator + len(block)
+    if current:
+        pages.append("\n\n".join(current))
+    return pages
+
+
+def format_logs_page(
+    body: str,
+    *,
+    level: str,
+    page: int,
+    total_pages: int,
+    total_entries: int,
+) -> str:
+    level_label = "все уровни" if level == "all" else level.upper()
+    header = f"📜 <b>Логи</b> · <i>{level_label}</i> · стр. {page + 1}/{total_pages}\nЗаписей: {total_entries}"
+    if not body:
+        return header + "\n\nЗаписей нет."
     return header + "\n\n" + body
 
 
