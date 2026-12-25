@@ -15,17 +15,18 @@ from bus_bot.domain.errors import ProviderError
 from bus_bot.drivers.telegram.callbacks import CityCB, FavoriteCB
 from bus_bot.drivers.telegram.filters import AllowedUserFilter
 from bus_bot.drivers.telegram.formatters import (
-    format_date_long,
     format_date_recent,
     format_search_results,
 )
-from bus_bot.drivers.telegram.helpers import ensure_active_callback, safe_edit_callback
+from bus_bot.drivers.telegram.helpers import cities_prompt, ensure_active_callback
 from bus_bot.drivers.telegram.keyboards import (
+    back_keyboard,
     calendar_keyboard,
     cities_keyboard,
     favorites_keyboard,
     search_results_keyboard,
 )
+from bus_bot.drivers.telegram.screen import show_screen
 from bus_bot.drivers.telegram.states import SearchStates
 from bus_bot.use_cases.search import AddFavoriteResult
 
@@ -75,10 +76,7 @@ async def show_search(
     keyboard = await _search_calendar(container, user_id)
     text = container.catalog.get("request_date")
     await state.clear()
-    if isinstance(target, CallbackQuery):
-        await safe_edit_callback(target, text, keyboard, parse_mode=None)
-    else:
-        await target.answer(text, reply_markup=keyboard)
+    await show_screen(target, container, text, reply_markup=keyboard, parse_mode=None)
 
 
 async def search_on_date(
@@ -87,8 +85,15 @@ async def search_on_date(
     state: FSMContext,
     travel_date: date,
 ) -> None:
+    await callback.answer()
     if (travel_date - container.clock.today()).days > TIME_DELTA_DAYS:
-        await container.bot.send_message(callback.from_user.id, container.catalog.get("no_buses"))
+        await show_screen(
+            callback,
+            container,
+            container.catalog.get("no_buses"),
+            reply_markup=back_keyboard("search"),
+            parse_mode=None,
+        )
         return
     data = await state.get_data()
     favorite_from = data.get("favorite_from")
@@ -97,14 +102,12 @@ async def search_on_date(
         await state.clear()
         await search_route_selected(callback, container, travel_date, favorite_from, favorite_to)
         return
-    text = f"<b>{container.catalog.get('request_cities')}</b>" + container.catalog.get(
-        "selected_date"
-    ) % format_date_long(travel_date)
-    await container.bot.send_message(
-        callback.from_user.id,
-        text,
-        parse_mode="HTML",
+    await show_screen(
+        callback,
+        container,
+        cities_prompt(container, travel_date),
         reply_markup=cities_keyboard("search", travel_date, None, None),
+        parse_mode="HTML",
     )
 
 
@@ -117,11 +120,11 @@ async def search_route_selected(
 ) -> None:
     city_from = CITY_BY_ID[city_from_id]
     city_to = CITY_BY_ID[city_to_id]
-    chat_id = callback.message.chat.id if callback.message else callback.from_user.id
-    message = await container.bot.send_message(
-        chat_id,
+    screen = await show_screen(
+        callback,
+        container,
         container.catalog.get("loading"),
-        disable_notification=True,
+        parse_mode=None,
     )
     try:
         outcome = await container.search_rides(
@@ -131,10 +134,18 @@ async def search_route_selected(
             travel_date,
         )
     except ProviderError:
-        await message.edit_text(container.catalog.get("provider_error"))
+        await screen.show(
+            container.catalog.get("provider_error"),
+            reply_markup=back_keyboard("search"),
+            parse_mode=None,
+        )
         return
     if outcome.too_far or not outcome.rides:
-        await message.edit_text(container.catalog.get("no_buses"))
+        await screen.show(
+            container.catalog.get("no_buses"),
+            reply_markup=back_keyboard("search"),
+            parse_mode=None,
+        )
         return
     text = format_search_results(
         container.catalog,
@@ -143,14 +154,14 @@ async def search_route_selected(
         travel_date,
         outcome.rides,
     )
-    await message.edit_text(
+    await screen.show(
         text,
-        parse_mode="Markdown",
         reply_markup=search_results_keyboard(
             container.provider.build_ticket_url(city_from.name, city_to.name, travel_date),
             city_from.external_id,
             city_to.external_id,
         ),
+        parse_mode="Markdown",
     )
     logger.info(
         "search.completed",
@@ -172,10 +183,7 @@ async def show_favorites(target: Message | CallbackQuery, container: Container) 
     else:
         text = container.catalog.get("no_favorites")
     keyboard = favorites_keyboard(favorites)
-    if isinstance(target, CallbackQuery):
-        await safe_edit_callback(target, text, keyboard, parse_mode=None)
-    else:
-        await target.answer(text, reply_markup=keyboard)
+    await show_screen(target, container, text, reply_markup=keyboard, parse_mode=None)
 
 
 @router.message(Command("find"), AllowedUserFilter())
@@ -229,10 +237,11 @@ async def favorite_callback(
         )
         today = container.clock.today()
         await callback.answer()
-        await safe_edit_callback(
+        await show_screen(
             callback,
+            container,
             container.catalog.get("request_date"),
-            calendar_keyboard("search", today.year, today.month, today),
+            reply_markup=calendar_keyboard("search", today.year, today.month, today),
             parse_mode=None,
         )
         return

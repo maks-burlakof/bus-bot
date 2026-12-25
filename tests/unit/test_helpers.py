@@ -20,8 +20,6 @@ from bus_bot.drivers.telegram.helpers import (
     format_system_status,
     format_track_list,
     format_users_list,
-    send_long_message,
-    track_delete_message,
 )
 from bus_bot.drivers.telegram.texts import MessageCatalog
 from bus_bot.use_cases.database_view import UserDatabaseView
@@ -101,7 +99,7 @@ def test_format_system_status() -> None:
     assert "1.5 сек." in text
 
 
-def test_lists_and_delete_message() -> None:
+def test_lists() -> None:
     catalog = MessageCatalog(random.Random(0))
     subscription = NotifySubscription(
         id=1,
@@ -113,22 +111,4 @@ def test_lists_and_delete_message() -> None:
     )
     assert "Отслеживаемые даты" in format_notify_list([subscription], catalog)
     assert "Твои маршрутки" in format_track_list([TrackedRideView(_track(), 1)], catalog)
-    assert "Витебск → Минск" in track_delete_message(_track(), catalog)
-
-
-class FakeBot:
-    def __init__(self) -> None:
-        self.calls: list[tuple[int, str, dict[str, object]]] = []
-
-    async def send_message(self, chat_id: int, text: str, **kwargs: object) -> None:
-        self.calls.append((chat_id, text, kwargs))
-
-
-async def test_send_long_message() -> None:
-    bot = FakeBot()
-    await send_long_message(bot, 1, "short")
-    assert len(bot.calls) == 1
-    long_text = "line\n" * 2000
-    await send_long_message(bot, 1, long_text)
-    assert len(bot.calls) > 1
-    assert all(len(call[1]) <= 4000 for call in bot.calls)
+    assert "Витебск → Минск" in format_track_list([TrackedRideView(_track(), 1)], catalog)

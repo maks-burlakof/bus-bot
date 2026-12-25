@@ -1,17 +1,22 @@
 from __future__ import annotations
 
-import contextlib
 from datetime import date
 from typing import TYPE_CHECKING
 
 from aiogram import Router
+from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery
 
 from bus_bot.drivers.telegram.callbacks import CityCB
-from bus_bot.drivers.telegram.helpers import callback_message, ensure_active_callback
+from bus_bot.drivers.telegram.helpers import (
+    cities_prompt,
+    ensure_active_callback,
+    send_main_menu,
+)
 from bus_bot.drivers.telegram.keyboards import cities_keyboard
-from bus_bot.drivers.telegram.routers.search import search_route_selected
-from bus_bot.drivers.telegram.routers.track import track_route_selected
+from bus_bot.drivers.telegram.routers.search import search_route_selected, show_search
+from bus_bot.drivers.telegram.routers.track import show_track, track_route_selected
+from bus_bot.drivers.telegram.screen import show_screen
 
 if TYPE_CHECKING:
     from bus_bot.bootstrap import Container
@@ -24,17 +29,23 @@ async def city_callback(
     callback: CallbackQuery,
     callback_data: CityCB,
     container: Container,
+    state: FSMContext,
 ) -> None:
     if not await ensure_active_callback(callback, container):
         return
-    message = callback_message(callback)
     if callback_data.action == "ignore":
         await callback.answer()
         return
     if callback_data.action == "cancel":
         await callback.answer(container.catalog.get("cancel"))
-        if message is not None:
-            await message.delete()
+        await state.clear()
+        if callback_data.flow == "track":
+            await show_track(callback, container)
+            return
+        if callback_data.flow == "search":
+            await show_search(callback, container, state)
+            return
+        await send_main_menu(callback, container)
         return
     travel_date = date.fromisoformat(callback_data.date)
     if callback_data.action == "set":
@@ -47,23 +58,23 @@ async def city_callback(
         if city_from == city_to:
             await callback.answer()
             return
-        if message is not None:
-            await message.edit_reply_markup(
-                reply_markup=cities_keyboard(
-                    callback_data.flow,
-                    travel_date,
-                    city_from,
-                    city_to,
-                )
-            )
         await callback.answer()
+        await show_screen(
+            callback,
+            container,
+            cities_prompt(container, travel_date),
+            reply_markup=cities_keyboard(
+                callback_data.flow,
+                travel_date,
+                city_from,
+                city_to,
+            ),
+            parse_mode="HTML",
+        )
         return
     if callback_data.action == "submit":
-        if message is not None:
-            with contextlib.suppress(Exception):
-                await message.delete()
-        await callback.answer()
         if callback_data.flow == "track":
+            await callback.answer()
             await track_route_selected(
                 callback,
                 container,
@@ -73,6 +84,7 @@ async def city_callback(
             )
             return
         if callback_data.flow == "search":
+            await callback.answer()
             await search_route_selected(
                 callback,
                 container,

@@ -31,15 +31,20 @@ from bus_bot.drivers.telegram.keyboards import (
     MAIN_MENU_BUTTON,
     access_reply_keyboard,
     access_request_keyboard,
+    access_requests_keyboard,
     admin_keyboard,
+    back_keyboard,
     buy_ticket_keyboard,
     buy_ticket_reminder_keyboard,
     calendar_keyboard,
+    cancel_confirm_keyboard,
     cancel_reply_keyboard,
     cities_keyboard,
     confirm_keyboard,
+    db_keyboard,
     departure_time_keyboard,
     favorites_keyboard,
+    invites_keyboard,
     main_menu_keyboard,
     main_reply_keyboard,
     months_keyboard,
@@ -48,6 +53,7 @@ from bus_bot.drivers.telegram.keyboards import (
     search_results_keyboard,
     system_keyboard,
     track_keyboard,
+    track_test_keyboard,
 )
 from tests.fakes import make_ride
 
@@ -223,6 +229,13 @@ def test_admin_keyboards() -> None:
     assert admin_keyboard().inline_keyboard
     assert system_keyboard().inline_keyboard
     assert confirm_keyboard("feedback", "Yes", "No").inline_keyboard
+    assert cancel_confirm_keyboard("feedback").inline_keyboard
+    assert back_keyboard("admin").inline_keyboard
+    assert db_keyboard(full=False).inline_keyboard
+    assert db_keyboard(full=True).inline_keyboard
+    assert invites_keyboard().inline_keyboard
+    assert access_requests_keyboard([(1, "Test")]).inline_keyboard
+    assert track_test_keyboard().inline_keyboard
 
 
 def test_callback_data_roundtrip() -> None:

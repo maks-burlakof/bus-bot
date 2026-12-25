@@ -16,7 +16,6 @@ from bus_bot.drivers.telegram.filters import AdminFilter, AllowedUserFilter, pro
 from bus_bot.drivers.telegram.helpers import (
     send_main_menu,
     send_main_menu_to_chat,
-    user_reply_markup,
 )
 from bus_bot.drivers.telegram.keyboards import (
     ACCESS_CODE_BUTTON,
@@ -24,9 +23,18 @@ from bus_bot.drivers.telegram.keyboards import (
     ACCESS_REQUEST_BUTTON,
     CANCEL_BUTTON,
     access_reply_keyboard,
+    back_keyboard,
+    cancel_confirm_keyboard,
     cancel_reply_keyboard,
     confirm_keyboard,
     main_reply_keyboard,
+)
+from bus_bot.drivers.telegram.screen import (
+    Screen,
+    remember_screen,
+    screen_from_state,
+    show_screen,
+    show_state_screen,
 )
 from bus_bot.drivers.telegram.states import FeedbackStates, RegisterStates
 from bus_bot.use_cases.access import AccessRequestResult
@@ -67,7 +75,7 @@ async def send_registration_success(
         reply_markup=main_reply_keyboard(is_admin, outcome.user.auto_book_enabled),
         disable_notification=True,
     )
-    await send_main_menu(message, container, edit=False)
+    await send_main_menu(message, container)
 
 
 def _feedback_cancel_key(user: User | None) -> str:
@@ -77,26 +85,30 @@ def _feedback_cancel_key(user: User | None) -> str:
 
 
 async def complete_feedback(
-    chat_id: int,
+    screen: Screen,
     user_id: int,
     text: str,
     container: Container,
 ) -> None:
     user = await container.get_user(user_id)
     if user is None:
-        await container.bot.send_message(chat_id, container.catalog.get("not_allowed"))
+        await screen.show(
+            container.catalog.get("not_allowed"),
+            parse_mode=None,
+        )
         return
     outcome = await container.submit_feedback(user, text)
     key = "feedback_sent" if outcome.result.value == "sent" else "feedback_failed"
-    await container.bot.send_message(
-        chat_id,
+    active_or_admin = user.is_active or user.role is UserRole.ADMIN
+    await screen.show(
         container.catalog.get(key),
-        reply_markup=user_reply_markup(user, chat_id, container),
-        disable_notification=True,
+        reply_markup=back_keyboard("menu") if active_or_admin else None,
+        parse_mode=None,
     )
 
 
 async def begin_code_entry(message: Message, state: FSMContext, container: Container) -> None:
+    await state.clear()
     await message.answer(
         container.catalog.get("code_entry_request"),
         parse_mode="Markdown",
@@ -106,11 +118,16 @@ async def begin_code_entry(message: Message, state: FSMContext, container: Conta
 
 
 async def begin_feedback_entry(message: Message, state: FSMContext, container: Container) -> None:
-    await message.answer(
+    await state.clear()
+    screen = await show_screen(
+        message,
+        container,
         container.catalog.get("feedback_request"),
-        reply_markup=cancel_reply_keyboard(),
+        reply_markup=cancel_confirm_keyboard("feedback"),
+        parse_mode=None,
     )
     await state.set_state(FeedbackStates.waiting_for_text)
+    await remember_screen(state, screen)
 
 
 async def _ensure_user(message: Message, container: Container) -> bool:
@@ -165,7 +182,7 @@ async def start(message: Message, state: FSMContext, container: Container) -> No
         reply_markup=main_reply_keyboard(is_admin, outcome.user.auto_book_enabled),
         disable_notification=True,
     )
-    await send_main_menu(message, container, edit=False)
+    await send_main_menu(message, container)
 
 
 @router.message(Command("menu"), AllowedUserFilter())
@@ -178,7 +195,7 @@ async def menu_command(message: Message, state: FSMContext, container: Container
         reply_markup=main_reply_keyboard(is_admin, bool(user and user.auto_book_enabled)),
         disable_notification=True,
     )
-    await send_main_menu(message, container, edit=False)
+    await send_main_menu(message, container)
 
 
 @router.message(F.text == ACCESS_REQUEST_BUTTON)
@@ -212,6 +229,7 @@ async def access_code_button(message: Message, state: FSMContext, container: Con
     profile = profile_from_message(message)
     if profile is None:
         return
+    await state.clear()
     await container.start_user(profile)
     if await container.is_user_active(profile.user_id):
         await message.answer(container.catalog.get("register_exists"), disable_notification=True)
@@ -232,6 +250,7 @@ async def register(message: Message, state: FSMContext, container: Container) ->
     profile = profile_from_message(message)
     if profile is None:
         return
+    await state.clear()
     await container.start_user(profile)
     if await container.is_user_active(profile.user_id):
         await message.answer(container.catalog.get("register_exists"), disable_notification=True)
@@ -348,14 +367,14 @@ async def feedback(message: Message, state: FSMContext, container: Container) ->
 
 @router.message(StateFilter(FeedbackStates.waiting_for_text), F.text)
 async def feedback_text(message: Message, state: FSMContext, container: Container) -> None:
+    screen = await screen_from_state(message, container, state)
     if (message.text or "").strip() == CANCEL_BUTTON or message.text == "/cancel":
         await state.clear()
         profile = profile_from_message(message)
         user = await container.get_user(profile.user_id) if profile is not None else None
-        await message.answer(
+        await screen.show(
             container.catalog.get(_feedback_cancel_key(user)),
-            reply_markup=user_reply_markup(user, message.chat.id, container),
-            disable_notification=True,
+            parse_mode=None,
         )
         return
     profile = profile_from_message(message)
@@ -363,36 +382,42 @@ async def feedback_text(message: Message, state: FSMContext, container: Containe
         return
     await container.start_user(profile)
     text = message.text or ""
-    await message.reply(container.catalog.get("feedback_confirm"), disable_notification=True)
     full_name = message.from_user.full_name if message.from_user else ""
-    await message.answer(
-        container.catalog.get("feedback_admin") % (full_name, text),
+    body = (
+        container.catalog.get("feedback_confirm") + "\n\n" + container.catalog.get("feedback_admin") % (full_name, text)
+    )
+    await state.update_data(feedback_text=text)
+    await state.set_state(FeedbackStates.waiting_for_confirmation)
+    await show_state_screen(
+        message,
+        container,
+        state,
+        body,
         reply_markup=confirm_keyboard(
             "feedback",
             "📩 Да, отправить!",
             "🫣 Ой, я передумал",
         ),
-        disable_notification=True,
+        parse_mode=None,
     )
-    await state.update_data(feedback_text=text)
-    await state.set_state(FeedbackStates.waiting_for_confirmation)
 
 
 @router.message(StateFilter(FeedbackStates.waiting_for_confirmation), F.text)
 async def feedback_confirm(message: Message, state: FSMContext, container: Container) -> None:
     data = await state.get_data()
     text = str(data.get("feedback_text", ""))
+    screen = await screen_from_state(message, container, state)
     await state.clear()
     if "отправить" in (message.text or "").lower():
         if not text:
-            await message.answer(container.catalog.get("no_records"))
+            await screen.show(container.catalog.get("no_records"), parse_mode=None)
             return
         if message.from_user is not None:
-            await complete_feedback(message.chat.id, message.from_user.id, text, container)
+            await complete_feedback(screen, message.from_user.id, text, container)
         return
-    user = await container.get_user(message.from_user.id) if message.from_user else None
-    await message.answer(
+    profile = profile_from_message(message)
+    user = await container.get_user(profile.user_id) if profile is not None else None
+    await screen.show(
         container.catalog.get(_feedback_cancel_key(user)),
-        reply_markup=user_reply_markup(user, message.chat.id, container),
-        disable_notification=True,
+        parse_mode=None,
     )

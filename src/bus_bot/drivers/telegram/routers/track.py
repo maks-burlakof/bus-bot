@@ -22,21 +22,21 @@ from bus_bot.drivers.telegram.formatters import (
     format_free_seats,
 )
 from bus_bot.drivers.telegram.helpers import (
-    callback_chat_id,
-    callback_message,
+    cities_prompt,
     ensure_active_callback,
     format_track_list,
-    safe_edit_callback,
-    track_delete_message,
 )
 from bus_bot.drivers.telegram.keyboards import (
+    back_keyboard,
     buy_ticket_keyboard,
     calendar_keyboard,
     cities_keyboard,
     departure_time_keyboard,
     track_keyboard,
+    track_test_keyboard,
 )
 from bus_bot.drivers.telegram.routers.autobook import handle_track_autobook
+from bus_bot.drivers.telegram.screen import show_screen
 from bus_bot.use_cases.tracking import AddTrackResult, CheckTrackResult, PrepareTrackResult, RemoveTrackOutcome
 
 if TYPE_CHECKING:
@@ -44,33 +44,6 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger(__name__)
 router = Router(name="track")
-
-
-async def send_track_list(chat_id: int, user_id: int, container: Container) -> None:
-    views = await container.list_tracks(user_id)
-    if not views:
-        await start_add_track(chat_id, user_id, container)
-        return
-    await container.bot.send_message(
-        chat_id,
-        format_track_list(views, container.catalog),
-        reply_markup=track_keyboard(views),
-        parse_mode="Markdown",
-    )
-
-
-async def show_track(target: Message | CallbackQuery, container: Container) -> None:
-    user_id = target.from_user.id if target.from_user else 0
-    views = await container.list_tracks(user_id)
-    if not views:
-        await start_add_track_target(target, container)
-        return
-    text = format_track_list(views, container.catalog)
-    keyboard = track_keyboard(views)
-    if isinstance(target, CallbackQuery):
-        await safe_edit_callback(target, text, keyboard)
-    else:
-        await target.answer(text, reply_markup=keyboard, parse_mode="Markdown")
 
 
 async def _calendar_with_recent(
@@ -104,65 +77,56 @@ async def _calendar_with_recent(
     return keyboard
 
 
-async def start_add_track(chat_id: int, user_id: int, container: Container) -> None:
-    outcome = await container.prepare_track(user_id)
-    if outcome.result is PrepareTrackResult.LIMIT_EXCEEDED:
-        await container.bot.send_message(
-            chat_id,
-            container.catalog.dynamic("track_exceeded")(MAX_TRACKED_RIDES),
-        )
-        return
-    keyboard = await _calendar_with_recent(container, outcome.recent)
-    await container.bot.send_message(
-        chat_id,
-        container.catalog.get("request_date"),
-        reply_markup=keyboard,
-    )
-
-
-async def start_add_track_target(
-    target: Message | CallbackQuery,
-    container: Container,
-    *,
-    edit: bool = False,
-) -> None:
+async def start_add_track(target: Message | CallbackQuery, container: Container) -> None:
     user_id = target.from_user.id if target.from_user else 0
     outcome = await container.prepare_track(user_id)
     if outcome.result is PrepareTrackResult.LIMIT_EXCEEDED:
-        text = container.catalog.dynamic("track_exceeded")(MAX_TRACKED_RIDES)
-        if isinstance(target, CallbackQuery):
-            await container.bot.send_message(callback_chat_id(target), text)
-        else:
-            await target.answer(text)
+        await show_screen(
+            target,
+            container,
+            container.catalog.dynamic("track_exceeded")(MAX_TRACKED_RIDES),
+            reply_markup=back_keyboard("track"),
+            parse_mode=None,
+        )
         return
     keyboard = await _calendar_with_recent(container, outcome.recent)
-    text = container.catalog.get("request_date")
-    if isinstance(target, CallbackQuery):
-        if edit:
-            await safe_edit_callback(target, text, keyboard, parse_mode=None)
-        else:
-            message = callback_message(target)
-            if message is not None:
-                await message.answer(text, reply_markup=keyboard)
-    else:
-        await target.answer(text, reply_markup=keyboard)
+    await show_screen(
+        target,
+        container,
+        container.catalog.get("request_date"),
+        reply_markup=keyboard,
+        parse_mode=None,
+    )
+
+
+async def show_track(target: Message | CallbackQuery, container: Container) -> None:
+    user_id = target.from_user.id if target.from_user else 0
+    views = await container.list_tracks(user_id)
+    if not views:
+        await start_add_track(target, container)
+        return
+    text = format_track_list(views, container.catalog)
+    keyboard = track_keyboard(views)
+    await show_screen(target, container, text, reply_markup=keyboard, parse_mode="Markdown")
 
 
 async def track_on_date(callback: CallbackQuery, container: Container, travel_date: date) -> None:
+    await callback.answer()
     if (travel_date - container.clock.today()).days > TIME_DELTA_DAYS:
-        await container.bot.send_message(
-            callback_chat_id(callback),
+        await show_screen(
+            callback,
+            container,
             container.catalog.get("no_buses"),
+            reply_markup=back_keyboard("track"),
+            parse_mode=None,
         )
         return
-    text = f"<b>{container.catalog.get('request_cities')}</b>" + container.catalog.get(
-        "selected_date"
-    ) % format_date_long(travel_date)
-    await container.bot.send_message(
-        callback_chat_id(callback),
-        text,
-        parse_mode="HTML",
+    await show_screen(
+        callback,
+        container,
+        cities_prompt(container, travel_date),
         reply_markup=cities_keyboard("track", travel_date, None, None),
+        parse_mode="HTML",
     )
 
 
@@ -175,26 +139,35 @@ async def track_route_selected(
 ) -> None:
     city_from = CITY_BY_ID[city_from_id]
     city_to = CITY_BY_ID[city_to_id]
-    chat_id = callback_chat_id(callback)
-    message = await container.bot.send_message(
-        chat_id,
+    screen = await show_screen(
+        callback,
+        container,
         container.catalog.get("loading"),
-        disable_notification=True,
+        parse_mode=None,
+        disable_web_page_preview=True,
     )
     try:
         rides = await container.provider.search(city_from.name, city_to.name, travel_date)
     except ProviderError:
-        await message.edit_text(container.catalog.get("provider_error"))
+        await screen.show(
+            container.catalog.get("provider_error"),
+            reply_markup=back_keyboard("track"),
+            parse_mode=None,
+        )
         return
     if not rides:
-        await message.edit_text(container.catalog.get("no_buses"))
+        await screen.show(
+            container.catalog.get("no_buses"),
+            reply_markup=back_keyboard("track"),
+            parse_mode=None,
+        )
         return
     text = (
         f"<b>{container.catalog.get('request_time')}</b>"
         + container.catalog.get("selected_date") % format_date_long(travel_date)
         + container.catalog.get("selected_cities") % (city_from.name, city_to.name)
     )
-    await message.edit_text(
+    await screen.show(
         text,
         parse_mode="HTML",
         reply_markup=departure_time_keyboard(
@@ -222,29 +195,26 @@ async def track_callback(
     if not await ensure_active_callback(callback, container):
         return
     user_id = callback.from_user.id
-    chat_id = callback_chat_id(callback)
     action = callback_data.action
     if action == "add":
         await callback.answer()
-        await start_add_track_target(callback, container, edit=True)
+        await start_add_track(callback, container)
+        return
+    if action == "list":
+        await callback.answer()
+        await show_track(callback, container)
         return
     if action == "delete":
         outcome: RemoveTrackOutcome = await container.remove_track(callback_data.track_id, user_id)
         if outcome.result == "not_found" or outcome.track is None:
             await callback.answer(container.catalog.get("no_records"))
             return
-        await container.bot.send_message(
-            chat_id,
-            track_delete_message(outcome.track, container.catalog),
-            parse_mode="HTML",
-            disable_notification=True,
-        )
-        await callback.answer()
+        await callback.answer(container.catalog.get("track_delete_success"))
         views = await container.list_tracks(user_id)
         if views:
             await show_track(callback, container)
         else:
-            await start_add_track_target(callback, container, edit=True)
+            await start_add_track(callback, container)
         return
     if action == "autobook":
         await handle_track_autobook(callback, callback_data.track_id, container, state)
@@ -281,7 +251,6 @@ async def time_callback(
     if not await ensure_active_callback(callback, container):
         return
     user_id = callback.from_user.id
-    chat_id = callback_chat_id(callback)
     travel_date = date.fromisoformat(callback_data.date)
     departure = time(hour=int(callback_data.time[:2]), minute=int(callback_data.time[2:]))
     city_from = CITY_BY_ID[callback_data.from_id]
@@ -295,50 +264,61 @@ async def time_callback(
         callback_data.free_seats,
     )
     if outcome.result is AddTrackResult.LIMIT_EXCEEDED:
-        await container.bot.send_message(
-            chat_id,
+        await callback.answer()
+        await show_screen(
+            callback,
+            container,
             container.catalog.dynamic("track_exceeded")(MAX_TRACKED_RIDES),
+            reply_markup=back_keyboard("track"),
+            parse_mode=None,
         )
-    elif outcome.result is AddTrackResult.SEATS_AVAILABLE:
-        await container.bot.send_message(
-            chat_id,
+        return
+    if outcome.result is AddTrackResult.SEATS_AVAILABLE:
+        await callback.answer()
+        await show_screen(
+            callback,
+            container,
             container.catalog.get("track_exist_seats"),
             reply_markup=buy_ticket_keyboard(
-                container.provider.build_ticket_url(city_from.name, city_to.name, travel_date)
+                container.provider.build_ticket_url(city_from.name, city_to.name, travel_date),
+                back_callback=TrackCB(action="list").pack(),
             ),
-            disable_notification=True,
+            parse_mode=None,
         )
-    elif outcome.result is AddTrackResult.ALREADY_TRACKED:
-        await container.bot.send_message(chat_id, container.catalog.get("track_exist"))
-    else:
-        await callback.answer(container.catalog.get("action_set"))
-        logger.info(
-            "track.added",
-            travel_date=travel_date.isoformat(),
-            departure_time=departure.strftime("%H:%M"),
-            city_from=city_from.name,
-            city_to=city_to.name,
-        )
-    message = callback_message(callback)
-    if message is not None:
-        await message.delete()
-    views = await container.list_tracks(user_id)
-    if views:
-        await container.bot.send_message(
-            chat_id,
-            format_track_list(views, container.catalog),
-            reply_markup=track_keyboard(views),
-            parse_mode="Markdown",
-        )
-    else:
-        await start_add_track(chat_id, user_id, container)
+        return
+    if outcome.result is AddTrackResult.ALREADY_TRACKED:
+        await callback.answer(container.catalog.get("track_exist"))
+        await show_track(callback, container)
+        return
+    await callback.answer(container.catalog.get("action_set"))
+    logger.info(
+        "track.added",
+        travel_date=travel_date.isoformat(),
+        departure_time=departure.strftime("%H:%M"),
+        city_from=city_from.name,
+        city_to=city_to.name,
+    )
+    await show_track(callback, container)
 
 
-async def run_test_track(chat_id: int, user_id: int, container: Container) -> None:
-    loading = await container.bot.send_message(chat_id, container.catalog.get("loading"))
+async def run_test_track(
+    target: Message | CallbackQuery,
+    container: Container,
+) -> None:
+    user_id = target.from_user.id if target.from_user else 0
+    screen = await show_screen(
+        target,
+        container,
+        container.catalog.get("loading"),
+        parse_mode=None,
+    )
     outcome = await container.test_track(user_id)
     if outcome is None:
-        await loading.edit_text(container.catalog.get("no_buses"))
+        await screen.show(
+            container.catalog.get("no_buses"),
+            reply_markup=track_test_keyboard(),
+            parse_mode=None,
+        )
         return
     text = (
         "*Статус подключения*\n"
@@ -350,16 +330,14 @@ async def run_test_track(chat_id: int, user_id: int, container: Container) -> No
         + f", {outcome.track.departure_time.strftime('%H:%M')}\n"
         + format_free_seats(outcome.ride.free_seats)
     )
-    await loading.edit_text(
+    await screen.show(
         text,
+        reply_markup=track_test_keyboard(),
         parse_mode="Markdown",
         disable_web_page_preview=True,
     )
-    await send_track_list(chat_id, user_id, container)
 
 
 @router.message(Command("test"), AdminFilter())
 async def test_track(message: Message, container: Container) -> None:
-    if message.from_user is None:
-        return
-    await run_test_track(message.chat.id, message.from_user.id, container)
+    await run_test_track(message, container)
