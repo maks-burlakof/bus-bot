@@ -10,23 +10,16 @@ from aiogram.types import CallbackQuery
 from bus_bot.drivers.telegram.callbacks import AccessCB
 from bus_bot.drivers.telegram.helpers import (
     ensure_admin_callback,
-    format_access_request,
-    safe_edit_callback,
     send_approved_welcome,
 )
 from bus_bot.drivers.telegram.keyboards import access_reply_keyboard
+from bus_bot.drivers.telegram.routers.admin import show_access_requests
 from bus_bot.use_cases.access import AccessDecision
 
 if TYPE_CHECKING:
     from bus_bot.bootstrap import Container
 
 router = Router(name="access")
-
-_STATUS_KEYS = {
-    AccessDecision.APPROVED: "access_admin_approved",
-    AccessDecision.REJECTED: "access_admin_rejected",
-    AccessDecision.BANNED: "access_admin_banned",
-}
 
 
 @router.callback_query(AccessCB.filter())
@@ -60,9 +53,7 @@ async def access_callback(
         await callback.answer(container.catalog.get("no_records"), show_alert=True)
         return
     user = outcome.user or await container.get_user(request.user_id)
-    status_key = _STATUS_KEYS.get(outcome.decision)
-    text = format_access_request(request, user, container.catalog, status_key=status_key)
-    await safe_edit_callback(callback, text, parse_mode=None)
+    await callback.answer("Готово" if outcome.decision is not AccessDecision.BANNED else "Заблокирован")
 
     if outcome.decision is AccessDecision.APPROVED and user is not None:
         with contextlib.suppress(TelegramAPIError):
@@ -80,4 +71,4 @@ async def access_callback(
                 reply_markup=access_reply_keyboard(),
                 disable_notification=True,
             )
-    await callback.answer("Готово" if outcome.decision is not AccessDecision.BANNED else "Заблокирован")
+    await show_access_requests(callback, container)

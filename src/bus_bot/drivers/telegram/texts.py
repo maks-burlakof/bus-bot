@@ -5,6 +5,15 @@ from collections.abc import Callable
 
 from bus_bot.domain.plural import plural
 
+
+def _wait_phrase(seconds: int) -> str:
+    value = max(int(seconds), 1)
+    if value >= 60:
+        minutes = (value + 59) // 60
+        return f"{minutes} {plural(minutes, 'минуту,минуты,минут')}"
+    return f"{value} {plural(value, 'секунду,секунды,секунд')}"
+
+
 STATIC_MESSAGES: dict[str, tuple[str, ...]] = {
     "not_allowed": (
         "Упс 😲, кажется ты не можешь это сделать.\n",
@@ -156,7 +165,7 @@ STATIC_MESSAGES: dict[str, tuple[str, ...]] = {
     "access_admin_rejected": ("\n\n❌ Доступ запрещён",),
     "access_admin_banned": ("\n\n⛔️ Доступ запрещён, пользователь заблокирован",),
     "access_requests_none": ("Новых заявок на доступ нет. Тишина и покой 😌",),
-    "access_requests_header": ("📨 <b>Заявки на доступ:</b>",),
+    "access_requests_header": ("📨 Заявки на доступ:",),
     "register_request": ("📧 Отправь свой пригласительный код",),
     "code_entry_request": (
         "Кидай свой пригласительный код.\nОн выглядит примерно так: `пиво-маршрутка-пятница`.\n\n"
@@ -182,13 +191,18 @@ STATIC_MESSAGES: dict[str, tuple[str, ...]] = {
         "Отправь текст объявления, которое будет отправлено всем пользователям.\nОтменить - /cancel",
     ),
     "announcement_confirm": (
-        "Предпросмотр объявления\\.\nЧтобы отправить объявление всем пользователям отправь `Отправить`",
+        "Предпросмотр объявления.\n"
+        "Чтобы отправить объявление всем пользователям, нажми кнопку ниже или отправь «Отправить».",
     ),
+    "announcement_preview": ("🔔 Объявление:\n%s",),
     "announcement_sent": ("Объявление отправлено всем пользователям",),
     "announcement_users": ("*🔔 Объявление:*\n%s",),
-    "ban_user_request": ("Отправьте *id пользователя*, которого хотите заблокировать.\nОтменить - /cancel",),
+    "ban_user_request": (
+        "Отправьте <b>id пользователя</b>, которого хотите заблокировать.\nОтменить — /cancel или кнопка ниже.",
+    ),
     "autobook_request": (
-        "Отправьте *id пользователя*, которому нужно настроить автобронирование.\nОтменить - /cancel",
+        "Отправьте <b>id пользователя</b>, которому нужно настроить автобронирование.\n"
+        "Отменить — /cancel или кнопка ниже.",
     ),
     "autobook_user_not_found": ("Пользователь не найден.",),
     "ban_user_banned": ("Нашел этого человечка %s! В бан его!",),
@@ -320,7 +334,7 @@ DYNAMIC_MESSAGES: dict[str, Callable[..., str]] = {
         )
     ),
     "autobook_rate_limited": lambda seconds: (
-        f"Atlasbus просит подождать {seconds} сек. перед повторной отправкой кода."
+        f"⏳ Слишком много попыток входа. Попробуйте ещё раз через {_wait_phrase(seconds)}."
     ),
     "autobook_linked": lambda phone: f"✅ Аккаунт Atlasbus привязан: {phone}",
     "autobook_passenger_request": lambda for_track: (

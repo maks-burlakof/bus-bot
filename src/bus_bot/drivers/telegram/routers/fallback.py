@@ -8,8 +8,13 @@ from aiogram.types import CallbackQuery, Message
 
 from bus_bot.domain.errors import ProviderError
 from bus_bot.drivers.telegram.formatters import format_search_results
-from bus_bot.drivers.telegram.keyboards import calendar_keyboard, search_results_keyboard
+from bus_bot.drivers.telegram.keyboards import (
+    back_keyboard,
+    calendar_keyboard,
+    search_results_keyboard,
+)
 from bus_bot.drivers.telegram.nl import ParsedRouteQuery, parse_route_query
+from bus_bot.drivers.telegram.screen import show_screen
 from bus_bot.drivers.telegram.states import SearchStates
 
 if TYPE_CHECKING:
@@ -19,7 +24,7 @@ router = Router(name="fallback")
 
 
 async def _run_nl_search(
-    chat_id: int,
+    target: Message,
     user_id: int,
     parsed: ParsedRouteQuery,
     container: Container,
@@ -27,10 +32,12 @@ async def _run_nl_search(
     travel_date = parsed.travel_date
     if travel_date is None:
         return
-    message = await container.bot.send_message(
-        chat_id,
+    screen = await show_screen(
+        target,
+        container,
         container.catalog.get("loading"),
-        disable_notification=True,
+        parse_mode=None,
+        disable_web_page_preview=True,
     )
     try:
         outcome = await container.search_rides(
@@ -40,12 +47,20 @@ async def _run_nl_search(
             travel_date,
         )
     except ProviderError:
-        await message.edit_text(container.catalog.get("provider_error"))
+        await screen.show(
+            container.catalog.get("provider_error"),
+            reply_markup=back_keyboard("search"),
+            parse_mode=None,
+        )
         return
     if outcome.too_far or not outcome.rides:
-        await message.edit_text(container.catalog.get("no_buses"))
+        await screen.show(
+            container.catalog.get("no_buses"),
+            reply_markup=back_keyboard("search"),
+            parse_mode=None,
+        )
         return
-    await message.edit_text(
+    await screen.show(
         format_search_results(
             container.catalog,
             parsed.city_from.name,
@@ -76,7 +91,7 @@ async def ordinary_text(message: Message, state: FSMContext, container: Containe
     parsed = parse_route_query(text, container.clock.today())
     if parsed is not None:
         if parsed.travel_date is not None:
-            await _run_nl_search(message.chat.id, message.from_user.id, parsed, container)
+            await _run_nl_search(message, message.from_user.id, parsed, container)
             return
         await state.set_state(SearchStates.waiting_for_date_for_route)
         await state.update_data(
@@ -84,12 +99,20 @@ async def ordinary_text(message: Message, state: FSMContext, container: Containe
             favorite_to=parsed.city_to.external_id,
         )
         today = container.clock.today()
-        await message.answer(
+        await show_screen(
+            message,
+            container,
             container.catalog.get("request_date"),
             reply_markup=calendar_keyboard("search", today.year, today.month, today),
+            parse_mode=None,
         )
         return
-    await message.answer(container.catalog.get("no_command"), disable_notification=True)
+    await show_screen(
+        message,
+        container,
+        container.catalog.get("no_command"),
+        parse_mode=None,
+    )
 
 
 @router.callback_query()

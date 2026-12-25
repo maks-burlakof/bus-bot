@@ -14,10 +14,8 @@ from bus_bot.domain.errors import AtlasAuthError, AtlasError, AtlasRateLimitErro
 from bus_bot.domain.models import AtlasAccount, AtlasAccountStatus, PassengerProfile, User
 from bus_bot.drivers.telegram.callbacks import AtlasCB, AutoBookOrderCB
 from bus_bot.drivers.telegram.helpers import (
-    callback_chat_id,
-    callback_message,
     ensure_active_callback,
-    safe_edit_callback,
+    format_track_list,
 )
 from bus_bot.drivers.telegram.keyboards import (
     autobook_cancel_keyboard,
@@ -25,7 +23,17 @@ from bus_bot.drivers.telegram.keyboards import (
     autobook_done_keyboard,
     autobook_menu_keyboard,
     autobook_setup_keyboard,
-    more_back_keyboard,
+    back_keyboard,
+    track_keyboard,
+)
+from bus_bot.drivers.telegram.screen import (
+    Screen,
+    callback_message,
+    remember_screen,
+    screen_for,
+    screen_from_state,
+    show_screen,
+    show_state_screen,
 )
 from bus_bot.drivers.telegram.states import AtlasAuthStates, PassengerProfileStates
 from bus_bot.use_cases.auto_book import (
@@ -103,12 +111,13 @@ async def show_autobook(target: Message | CallbackQuery, container: Container) -
         return
     user = overview.user
     if not user.auto_book_enabled:
-        text = container.catalog.get("autobook_unavailable")
-        keyboard = more_back_keyboard()
-        if isinstance(target, CallbackQuery):
-            await safe_edit_callback(target, text, keyboard, parse_mode=None)
-        else:
-            await target.answer(text, reply_markup=keyboard)
+        await show_screen(
+            target,
+            container,
+            container.catalog.get("autobook_unavailable"),
+            reply_markup=back_keyboard("menu"),
+            parse_mode=None,
+        )
         return
     text, keyboard = _autobook_screen(
         user,
@@ -117,13 +126,100 @@ async def show_autobook(target: Message | CallbackQuery, container: Container) -
         overview.active_tracks,
         container,
     )
-    if isinstance(target, CallbackQuery):
-        await safe_edit_callback(target, text, keyboard, parse_mode="HTML")
-    else:
-        await target.answer(text, reply_markup=keyboard, parse_mode="HTML")
+    await show_screen(target, container, text, reply_markup=keyboard, parse_mode="HTML")
 
 
-async def _send_status(chat_id: int, user_id: int, container: Container) -> None:
+async def _show_phone_input(
+    screen: Screen,
+    container: Container,
+    state: FSMContext,
+    *,
+    pending_track_id: int | None = None,
+    header: str | None = None,
+) -> None:
+    text = container.catalog.dynamic("autobook_phone_request")(pending_track_id is not None)
+    if header:
+        text = header + "\n\n" + text
+    await screen.show(
+        text,
+        reply_markup=autobook_cancel_keyboard(),
+        parse_mode="HTML",
+    )
+    await state.clear()
+    await state.set_state(AtlasAuthStates.waiting_phone)
+    await state.update_data(pending_track_id=pending_track_id)
+    await remember_screen(state, screen)
+
+
+async def _show_passenger_input(
+    screen: Screen,
+    container: Container,
+    state: FSMContext,
+    *,
+    pending_track_id: int | None = None,
+    header: str | None = None,
+) -> None:
+    text = container.catalog.dynamic("autobook_passenger_request")(pending_track_id is not None)
+    if header:
+        text = header + "\n\n" + text
+    await screen.show(
+        text,
+        reply_markup=autobook_cancel_keyboard(),
+        parse_mode="HTML",
+    )
+    await state.clear()
+    await state.set_state(PassengerProfileStates.waiting_name)
+    await state.update_data(pending_track_id=pending_track_id)
+    await remember_screen(state, screen)
+
+
+async def _show_code_sent(
+    screen: Screen,
+    container: Container,
+    state: FSMContext,
+    *,
+    phone: str,
+    code_length: int,
+    next_message: int,
+    pending_track_id: int | None,
+) -> None:
+    text = container.catalog.dynamic("autobook_code_sent")(
+        phone,
+        code_length,
+        next_message,
+    )
+    await screen.show(text, reply_markup=autobook_code_keyboard(), parse_mode="HTML")
+    await state.set_state(AtlasAuthStates.waiting_code)
+    await state.update_data(
+        phone=phone,
+        code_length=code_length,
+        next_message=next_message,
+        pending_track_id=pending_track_id,
+    )
+    await remember_screen(state, screen)
+
+
+async def _show_done(
+    screen: Screen,
+    container: Container,
+    user_id: int,
+    *,
+    header: str | None = None,
+) -> None:
+    overview = await container.autobook_overview(user_id)
+    if overview is None or overview.account is None or overview.profile is None:
+        await _show_autobook_status(screen, container, user_id)
+        return
+    text = container.catalog.dynamic("autobook_done")(
+        escape(overview.account.phone),
+        escape(f"{overview.profile.first_name} {overview.profile.last_name}"),
+    )
+    if header:
+        text = header + "\n\n" + text
+    await screen.show(text, reply_markup=autobook_done_keyboard(), parse_mode="HTML")
+
+
+async def _show_autobook_status(screen: Screen, container: Container, user_id: int) -> None:
     overview = await container.autobook_overview(user_id)
     if overview is None:
         return
@@ -134,100 +230,69 @@ async def _send_status(chat_id: int, user_id: int, container: Container) -> None
         overview.active_tracks,
         container,
     )
-    await container.bot.send_message(chat_id, text, reply_markup=keyboard, parse_mode="HTML")
-
-
-async def _start_phone_input(
-    chat_id: int,
-    container: Container,
-    state: FSMContext,
-    *,
-    pending_track_id: int | None = None,
-) -> None:
-    await state.set_state(AtlasAuthStates.waiting_phone)
-    await state.update_data(pending_track_id=pending_track_id)
-    await container.bot.send_message(
-        chat_id,
-        container.catalog.dynamic("autobook_phone_request")(pending_track_id is not None),
-        reply_markup=autobook_cancel_keyboard(),
-        parse_mode="HTML",
-    )
-
-
-async def _start_passenger_input(
-    chat_id: int,
-    container: Container,
-    state: FSMContext,
-    *,
-    pending_track_id: int | None = None,
-) -> None:
-    await state.set_state(PassengerProfileStates.waiting_name)
-    await state.update_data(pending_track_id=pending_track_id)
-    await container.bot.send_message(
-        chat_id,
-        container.catalog.dynamic("autobook_passenger_request")(pending_track_id is not None),
-        reply_markup=autobook_cancel_keyboard(),
-        parse_mode="HTML",
-    )
-
-
-async def _send_done(chat_id: int, user_id: int, container: Container) -> None:
-    overview = await container.autobook_overview(user_id)
-    if overview is None or overview.account is None or overview.profile is None:
-        await _send_status(chat_id, user_id, container)
-        return
-    text = container.catalog.dynamic("autobook_done")(
-        escape(overview.account.phone),
-        escape(f"{overview.profile.first_name} {overview.profile.last_name}"),
-    )
-    await container.bot.send_message(
-        chat_id,
-        text,
-        reply_markup=autobook_done_keyboard(),
-        parse_mode="HTML",
-    )
-
-
-async def _refresh_track_list(chat_id: int, user_id: int, container: Container) -> None:
-    from bus_bot.drivers.telegram.routers.track import send_track_list
-
-    await send_track_list(chat_id, user_id, container)
+    await screen.show(text, reply_markup=keyboard, parse_mode="HTML")
 
 
 async def _enable_pending_track(
-    chat_id: int,
-    user_id: int,
-    track_id: int,
+    screen: Screen,
     container: Container,
     state: FSMContext,
+    user_id: int,
+    track_id: int,
 ) -> None:
     outcome = await container.set_track_auto_book(user_id, track_id, True)
     if outcome.result is AutoBookToggleResult.NEEDS_ACCOUNT:
-        await _start_phone_input(chat_id, container, state, pending_track_id=track_id)
+        await _show_phone_input(screen, container, state, pending_track_id=track_id)
         return
     if outcome.result is AutoBookToggleResult.NEEDS_PROFILE:
-        await _start_passenger_input(chat_id, container, state, pending_track_id=track_id)
+        await _show_passenger_input(screen, container, state, pending_track_id=track_id)
         return
-    await container.bot.send_message(chat_id, _toggle_message(outcome, container))
+    notice = _toggle_message(outcome, container)
     if outcome.result in {AutoBookToggleResult.ENABLED, AutoBookToggleResult.ALREADY_ENABLED}:
-        await _refresh_track_list(chat_id, user_id, container)
+        views = await container.list_tracks(user_id)
+        if views:
+            await screen.show(
+                notice + "\n\n" + format_track_list(views, container.catalog),
+                reply_markup=track_keyboard(views),
+                parse_mode="Markdown",
+            )
+            return
+    await screen.show(notice, reply_markup=back_keyboard("track"), parse_mode=None)
 
 
 async def _after_auth_success(
-    chat_id: int,
-    user_id: int,
-    pending_track_id: int | None,
+    screen: Screen,
     container: Container,
     state: FSMContext,
+    user_id: int,
+    pending_track_id: int | None,
+    *,
+    header: str | None,
 ) -> None:
     if pending_track_id is not None:
-        await _enable_pending_track(chat_id, user_id, pending_track_id, container, state)
+        await _enable_pending_track(screen, container, state, user_id, pending_track_id)
         return
     overview = await container.autobook_overview(user_id)
     if overview is not None and overview.profile is None:
-        await _start_passenger_input(chat_id, container, state)
+        await _show_passenger_input(screen, container, state, header=header)
         return
-    await _send_status(chat_id, user_id, container)
+    if overview is not None:
+        text, keyboard = _autobook_screen(
+            overview.user,
+            overview.account,
+            overview.profile,
+            overview.active_tracks,
+            container,
+        )
+        if header:
+            text = header + "\n\n" + text
+        await screen.show(text, reply_markup=keyboard, parse_mode="HTML")
+        return
+    await screen.show(
+        container.catalog.get("no_records"),
+        reply_markup=back_keyboard("menu"),
+        parse_mode=None,
+    )
 
 
 async def handle_track_autobook(
@@ -237,12 +302,12 @@ async def handle_track_autobook(
     state: FSMContext,
 ) -> None:
     user_id = callback.from_user.id
-    chat_id = callback_chat_id(callback)
     views = await container.list_tracks(user_id)
     track = next((view.ride for view in views if view.ride.id == track_id), None)
     if track is None:
         await callback.answer(container.catalog.get("autobook_track_not_found"), show_alert=True)
         return
+    screen = screen_for(callback, container)
     outcome = await container.set_track_auto_book(user_id, track_id, not track.auto_book)
     if outcome.result in {AutoBookToggleResult.DISABLED, AutoBookToggleResult.ALREADY_DISABLED}:
         await callback.answer(container.catalog.get("autobook_track_disabled"))
@@ -252,11 +317,11 @@ async def handle_track_autobook(
         return
     if outcome.result is AutoBookToggleResult.NEEDS_ACCOUNT:
         await callback.answer()
-        await _start_phone_input(chat_id, container, state, pending_track_id=track_id)
+        await _show_phone_input(screen, container, state, pending_track_id=track_id)
         return
     if outcome.result is AutoBookToggleResult.NEEDS_PROFILE:
         await callback.answer()
-        await _start_passenger_input(chat_id, container, state, pending_track_id=track_id)
+        await _show_passenger_input(screen, container, state, pending_track_id=track_id)
         return
     if outcome.result in {AutoBookToggleResult.ENABLED, AutoBookToggleResult.ALREADY_ENABLED}:
         await callback.answer(_toggle_message(outcome, container))
@@ -285,20 +350,17 @@ async def _handle_code_resend(callback: CallbackQuery, container: Container, sta
     except AtlasError, InvalidInputError:
         await callback.answer(container.catalog.get("autobook_link_failed"), show_alert=True)
         return
-    await state.update_data(
+    await callback.answer(container.catalog.get("autobook_code_resent"))
+    pending = data.get("pending_track_id")
+    screen = screen_for(callback, container)
+    await _show_code_sent(
+        screen,
+        container,
+        state,
+        phone=requested.phone,
         code_length=requested.code_length,
         next_message=requested.next_message,
-    )
-    await callback.answer(container.catalog.get("autobook_code_resent"))
-    await safe_edit_callback(
-        callback,
-        container.catalog.dynamic("autobook_code_sent")(
-            requested.phone,
-            requested.code_length,
-            requested.next_message,
-        ),
-        autobook_code_keyboard(),
-        parse_mode="HTML",
+        pending_track_id=int(pending) if pending is not None else None,
     )
 
 
@@ -311,15 +373,16 @@ async def atlas_callback(
 ) -> None:
     if not await ensure_active_callback(callback, container):
         return
-    chat_id = callback_chat_id(callback)
     action = callback_data.action
     if action == "link":
         await callback.answer()
-        await _start_phone_input(chat_id, container, state)
+        screen = screen_for(callback, container)
+        await _show_phone_input(screen, container, state)
         return
     if action == "passenger":
         await callback.answer()
-        await _start_passenger_input(chat_id, container, state)
+        screen = screen_for(callback, container)
+        await _show_passenger_input(screen, container, state)
         return
     if action == "setup":
         overview = await container.autobook_overview(callback.from_user.id)
@@ -332,11 +395,13 @@ async def atlas_callback(
             return
         if not _account_ready(overview.account):
             await callback.answer()
-            await _start_phone_input(chat_id, container, state)
+            screen = screen_for(callback, container)
+            await _show_phone_input(screen, container, state)
             return
         if overview.profile is None:
             await callback.answer()
-            await _start_passenger_input(chat_id, container, state)
+            screen = screen_for(callback, container)
+            await _show_passenger_input(screen, container, state)
             return
         await callback.answer()
         await show_autobook(callback, container)
@@ -356,55 +421,69 @@ async def atlas_callback(
 async def phone_handler(message: Message, state: FSMContext, container: Container) -> None:
     if message.from_user is None or not await container.is_user_active(message.from_user.id):
         return
+    screen = await screen_from_state(message, container, state)
     if (message.text or "").strip() == "/cancel":
         await state.clear()
-        await message.answer(container.catalog.get("autobook_cancelled"))
+        await screen.show(
+            container.catalog.get("autobook_cancelled"),
+            reply_markup=back_keyboard("menu"),
+            parse_mode=None,
+        )
         return
     data = await state.get_data()
     pending = data.get("pending_track_id")
     try:
         outcome = await container.request_atlas_code(message.text or "")
     except InvalidInputError:
-        await message.answer(
+        await show_state_screen(
+            message,
+            container,
+            state,
             container.catalog.get("autobook_phone_invalid"),
             reply_markup=autobook_cancel_keyboard(),
+            parse_mode=None,
         )
         return
     except AtlasRateLimitError as error:
-        await message.answer(
+        await show_state_screen(
+            message,
+            container,
+            state,
             container.catalog.dynamic("autobook_rate_limited")(error.seconds),
             reply_markup=autobook_cancel_keyboard(),
+            parse_mode=None,
         )
         return
     except AtlasError:
         logger.warning("atlas.auth_code_failed", user_id=message.from_user.id)
-        await message.answer(
+        await show_state_screen(
+            message,
+            container,
+            state,
             container.catalog.get("autobook_link_failed"),
             reply_markup=autobook_cancel_keyboard(),
+            parse_mode=None,
         )
         return
     except Exception:
         logger.exception("atlas.auth_code_failed", user_id=message.from_user.id)
-        await message.answer(
+        await show_state_screen(
+            message,
+            container,
+            state,
             container.catalog.get("autobook_link_failed"),
             reply_markup=autobook_cancel_keyboard(),
+            parse_mode=None,
         )
         return
-    await state.set_state(AtlasAuthStates.waiting_code)
-    await state.update_data(
+    await _show_code_sent(
+        screen,
+        container,
+        state,
         phone=outcome.phone,
         code_length=outcome.code_length,
         next_message=outcome.next_message,
-        pending_track_id=pending,
-    )
-    await message.answer(
-        container.catalog.dynamic("autobook_code_sent")(
-            outcome.phone,
-            outcome.code_length,
-            outcome.next_message,
-        ),
-        reply_markup=autobook_code_keyboard(),
-        parse_mode="HTML",
+        pending_track_id=int(pending) if pending is not None else None,
     )
 
 
@@ -413,9 +492,14 @@ async def code_handler(message: Message, state: FSMContext, container: Container
     if message.from_user is None or not await container.is_user_active(message.from_user.id):
         return
     text = (message.text or "").strip()
+    screen = await screen_from_state(message, container, state)
     if text == "/cancel":
         await state.clear()
-        await message.answer(container.catalog.get("autobook_cancelled"))
+        await screen.show(
+            container.catalog.get("autobook_cancelled"),
+            reply_markup=back_keyboard("menu"),
+            parse_mode=None,
+        )
         return
     data = await state.get_data()
     phone = str(data.get("phone") or "")
@@ -424,69 +508,90 @@ async def code_handler(message: Message, state: FSMContext, container: Container
         try:
             requested = await container.request_atlas_code(phone)
         except AtlasRateLimitError as error:
-            await message.answer(
+            await show_state_screen(
+                message,
+                container,
+                state,
                 container.catalog.dynamic("autobook_rate_limited")(error.seconds),
                 reply_markup=autobook_code_keyboard(),
+                parse_mode=None,
             )
             return
         except AtlasError, InvalidInputError:
-            await message.answer(
+            await show_state_screen(
+                message,
+                container,
+                state,
                 container.catalog.get("autobook_link_failed"),
                 reply_markup=autobook_code_keyboard(),
+                parse_mode=None,
             )
             return
-        await state.update_data(
+        await _show_code_sent(
+            screen,
+            container,
+            state,
+            phone=requested.phone,
             code_length=requested.code_length,
             next_message=requested.next_message,
-        )
-        await message.answer(
-            container.catalog.dynamic("autobook_code_sent")(
-                requested.phone,
-                requested.code_length,
-                requested.next_message,
-            ),
-            reply_markup=autobook_code_keyboard(),
-            parse_mode="HTML",
+            pending_track_id=int(pending) if pending is not None else None,
         )
         return
     code_length = int(data.get("code_length") or 4)
     code = text.replace(" ", "")
     if not code.isdigit() or len(code) != code_length:
-        await message.answer(
+        await show_state_screen(
+            message,
+            container,
+            state,
             container.catalog.get("autobook_code_invalid"),
             reply_markup=autobook_code_keyboard(),
+            parse_mode=None,
         )
         return
     try:
         account = await container.verify_atlas_code(message.from_user.id, phone, code)
     except AtlasAuthError:
-        await message.answer(
+        await show_state_screen(
+            message,
+            container,
+            state,
             container.catalog.get("autobook_code_invalid"),
             reply_markup=autobook_code_keyboard(),
+            parse_mode=None,
         )
         return
     except AtlasError:
         logger.warning("atlas.auth_verify_failed", user_id=message.from_user.id)
-        await message.answer(
+        await show_state_screen(
+            message,
+            container,
+            state,
             container.catalog.get("autobook_link_failed"),
             reply_markup=autobook_code_keyboard(),
+            parse_mode=None,
         )
         return
     except Exception:
         logger.exception("atlas.auth_verify_failed", user_id=message.from_user.id)
-        await message.answer(
+        await show_state_screen(
+            message,
+            container,
+            state,
             container.catalog.get("autobook_link_failed"),
             reply_markup=autobook_code_keyboard(),
+            parse_mode=None,
         )
         return
     await state.clear()
-    await message.answer(container.catalog.dynamic("autobook_linked")(account.phone))
+    linked = container.catalog.dynamic("autobook_linked")(escape(account.phone))
     await _after_auth_success(
-        message.chat.id,
-        message.from_user.id,
-        int(pending) if pending is not None else None,
+        screen,
         container,
         state,
+        message.from_user.id,
+        int(pending) if pending is not None else None,
+        header=linked,
     )
 
 
@@ -495,47 +600,67 @@ async def passenger_name_handler(message: Message, state: FSMContext, container:
     if message.from_user is None or not await container.is_user_active(message.from_user.id):
         return
     text = (message.text or "").strip()
+    screen = await screen_from_state(message, container, state)
     if text == "/cancel":
         await state.clear()
-        await message.answer(container.catalog.get("autobook_cancelled"))
+        await screen.show(
+            container.catalog.get("autobook_cancelled"),
+            reply_markup=back_keyboard("menu"),
+            parse_mode=None,
+        )
         return
     data = await state.get_data()
     pending = data.get("pending_track_id")
     parts = text.split()
     if len(parts) < 2:
-        await message.answer(
+        await show_state_screen(
+            message,
+            container,
+            state,
             container.catalog.get("autobook_passenger_invalid"),
             reply_markup=autobook_cancel_keyboard(),
+            parse_mode=None,
         )
         return
     first_name = parts[0]
     last_name = " ".join(parts[1:])
     if len(first_name) > 64 or len(last_name) > 64:
-        await message.answer(
+        await show_state_screen(
+            message,
+            container,
+            state,
             container.catalog.get("autobook_passenger_invalid"),
             reply_markup=autobook_cancel_keyboard(),
+            parse_mode=None,
         )
         return
     try:
         profile = await container.set_passenger_profile(message.from_user.id, first_name, last_name)
     except InvalidInputError:
-        await message.answer(
+        await show_state_screen(
+            message,
+            container,
+            state,
             container.catalog.get("autobook_passenger_invalid"),
             reply_markup=autobook_cancel_keyboard(),
+            parse_mode=None,
         )
         return
     await state.clear()
-    await message.answer(container.catalog.dynamic("autobook_passenger_saved")(profile.first_name, profile.last_name))
+    saved = container.catalog.dynamic("autobook_passenger_saved")(
+        escape(profile.first_name),
+        escape(profile.last_name),
+    )
     if pending is not None:
         await _enable_pending_track(
-            message.chat.id,
-            message.from_user.id,
-            int(pending),
+            screen,
             container,
             state,
+            message.from_user.id,
+            int(pending),
         )
         return
-    await _send_done(message.chat.id, message.from_user.id, container)
+    await _show_done(screen, container, message.from_user.id, header=saved)
 
 
 @router.callback_query(AutoBookOrderCB.filter())
@@ -563,10 +688,13 @@ async def order_callback(
         await callback.answer(container.catalog.get("autobook_cancel_success"))
         message = callback_message(callback)
         if message is not None:
+            text = (message.text or "") + container.catalog.get("autobook_cancelled_suffix")
+            screen = screen_for(callback, container)
             with contextlib.suppress(Exception):
-                await message.edit_text(
-                    (message.text or "") + container.catalog.get("autobook_cancelled_suffix"),
+                await screen.show(
+                    text,
                     reply_markup=InlineKeyboardMarkup(inline_keyboard=[]),
+                    parse_mode=None,
                 )
         return
     if outcome.result is CancelAutoBookResult.NOT_FOUND:

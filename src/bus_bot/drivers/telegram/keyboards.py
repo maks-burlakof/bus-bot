@@ -320,7 +320,12 @@ def departure_time_keyboard(
                 ).pack(),
             )
         )
-    builder.row(InlineKeyboardButton(text="❌", callback_data=MenuCB(action="cancel").pack()))
+    builder.row(
+        InlineKeyboardButton(
+            text="← Назад",
+            callback_data=TrackCB(action="list").pack(),
+        )
+    )
     return builder.as_markup()
 
 
@@ -416,9 +421,9 @@ def more_keyboard() -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
-def more_back_keyboard() -> InlineKeyboardMarkup:
+def back_keyboard(action: str = "menu", *, text: str = "← Назад") -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    builder.button(text="← Назад", callback_data=MenuCB(action="menu"))
+    builder.button(text=text, callback_data=MenuCB(action=action))
     return builder.as_markup()
 
 
@@ -552,6 +557,58 @@ def autobook_keyboard(user: User) -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
+def db_keyboard(*, full: bool) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(
+            text="📄 Кратко" if full else "🗄 Полностью",
+            callback_data=AdminCB(action="db" if full else "db_full").pack(),
+        )
+    )
+    builder.row(
+        InlineKeyboardButton(
+            text="← Назад",
+            callback_data=MenuCB(action="admin").pack(),
+        )
+    )
+    return builder.as_markup()
+
+
+def invites_keyboard() -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(text="➕ Создать 10 кодов", callback_data=AdminCB(action="invites_create"))
+    builder.button(text="♻️ Пересоздать 10 кодов", callback_data=AdminCB(action="invites_prune"))
+    builder.button(text="← Назад", callback_data=MenuCB(action="admin"))
+    builder.adjust(1, 1, 1)
+    return builder.as_markup()
+
+
+def access_requests_keyboard(entries: list[tuple[int, str]]) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    for request_id, label in entries:
+        builder.row(
+            InlineKeyboardButton(
+                text=f"✅ {label}",
+                callback_data=AccessCB(action="approve", request_id=request_id).pack(),
+            ),
+            InlineKeyboardButton(
+                text="❌",
+                callback_data=AccessCB(action="reject", request_id=request_id).pack(),
+            ),
+            InlineKeyboardButton(
+                text="⛔",
+                callback_data=AccessCB(action="ban", request_id=request_id).pack(),
+            ),
+        )
+    builder.row(
+        InlineKeyboardButton(
+            text="← Назад",
+            callback_data=MenuCB(action="admin").pack(),
+        )
+    )
+    return builder.as_markup()
+
+
 def admin_keyboard() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(text="👥 Пользователи", callback_data=AdminCB(action="users"))
@@ -571,10 +628,25 @@ def admin_keyboard() -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
+def track_test_keyboard() -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(
+            text="🚌 Мои маршрутки",
+            callback_data=MenuCB(action="track").pack(),
+        ),
+        InlineKeyboardButton(
+            text="← В админку",
+            callback_data=MenuCB(action="admin").pack(),
+        ),
+    )
+    return builder.as_markup()
+
+
 def system_keyboard() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(text="🔄", callback_data=AdminCB(action="system_refresh"))
-    builder.button(text="← Назад", callback_data=MenuCB(action="menu"))
+    builder.button(text="← Назад", callback_data=MenuCB(action="admin"))
     builder.adjust(2)
     return builder.as_markup()
 
@@ -587,9 +659,17 @@ def confirm_keyboard(flow: str, yes_text: str, no_text: str) -> InlineKeyboardMa
     return builder.as_markup()
 
 
-def buy_ticket_keyboard(url: str) -> InlineKeyboardMarkup:
+def cancel_confirm_keyboard(flow: str, text: str = "❌ Отмена") -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(text=text, callback_data=ConfirmCB(flow=flow, action="no"))
+    return builder.as_markup()
+
+
+def buy_ticket_keyboard(url: str, *, back_callback: str | None = None) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(text="💳 Заказать на сайте", url=url)
+    if back_callback is not None:
+        builder.row(InlineKeyboardButton(text="← Назад", callback_data=back_callback))
     return builder.as_markup()
 
 

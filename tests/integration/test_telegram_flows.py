@@ -523,15 +523,38 @@ async def test_feedback_flow(bot_user, bot_chat, app_container: Container) -> No
 async def test_favorites_and_menu(bot_user, bot_chat, app_container: Container) -> None:
     await _seed_user(app_container, bot_user, bot_chat)
     await bot_user.send("/start")
+    messages_before = len(bot_chat.messages)
     await bot_user.click(MenuCB(action="favorites").pack())
     assert any("Избранные маршруты" in text or "нет избранных" in text for text in _texts(bot_chat))
+    assert len(bot_chat.messages) == messages_before
     await bot_user.click(MenuCB(action="menu").pack())
     await bot_user.click(MenuCB(action="more").pack())
     assert any("Ещё" in text for text in _texts(bot_chat))
     await bot_user.click(MenuCB(action="description").pack())
     assert any("Текущая версия" in text for text in _texts(bot_chat))
+    await bot_user.click(MenuCB(action="more").pack())
     await bot_user.click(MenuCB(action="faq").pack())
     assert any("Часто задаваемые вопросы" in text for text in _texts(bot_chat))
+
+
+async def test_menu_actions_edit_message_in_place(
+    bot_user,
+    bot_chat,
+    app_container: Container,
+) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    await bot_user.send("/start")
+    messages_before = len(bot_chat.messages)
+    await bot_user.click(MenuCB(action="notify").pack())
+    assert len(bot_chat.messages) == messages_before
+    assert any("Выбери дату" in text for text in _texts(bot_chat))
+    await bot_user.click(CalendarCB(flow="notify", action="next", year=2026, month=12).pack())
+    await bot_user.click(CalendarCB(flow="notify", action="day", year=2027, month=1, day=4).pack())
+    assert len(bot_chat.messages) == messages_before
+    assert any("Отслеживаемые даты" in text for text in _texts(bot_chat))
+    await bot_user.click(MenuCB(action="menu").pack())
+    assert len(bot_chat.messages) == messages_before
+    assert any("Главное меню" in text for text in _texts(bot_chat))
 
 
 async def test_fallback_natural_language(bot_user, bot_chat, app_container: Container) -> None:
@@ -546,23 +569,29 @@ async def test_admin_flow(bot_user, bot_chat, app_container: Container) -> None:
     assert any("Администрирование" in text for text in _texts(bot_chat))
     await bot_user.click(AdminCB(action="users").pack())
     assert any("Зарегистрированные пользователи" in text for text in _texts(bot_chat))
+    await bot_user.click(MenuCB(action="admin").pack())
     await bot_user.click(AdminCB(action="access").pack())
     assert any("Новых заявок" in text for text in _texts(bot_chat))
+    await bot_user.click(MenuCB(action="admin").pack())
     await bot_user.click(AdminCB(action="invites_create").pack())
     assert any("пригласительных кодов" in text for text in _texts(bot_chat))
     await bot_user.click(AdminCB(action="invites_prune").pack())
     assert any("архив" in text for text in _texts(bot_chat))
+    await bot_user.click(MenuCB(action="admin").pack())
     await bot_user.click(AdminCB(action="system").pack())
     assert any("Система" in text for text in _texts(bot_chat))
-    await bot_user.send("/admin")
+    await bot_user.click(MenuCB(action="admin").pack())
     await bot_user.click(AdminCB(action="db").pack())
     assert any("База данных" in text for text in _texts(bot_chat))
+    await bot_user.click(MenuCB(action="admin").pack())
     await bot_user.click(AdminCB(action="announcement").pack())
     await bot_user.send("Test announcement")
     await bot_user.click(ConfirmCB(flow="announcement", action="yes").pack())
     assert any("Объявление отправлено" in text for text in _texts(bot_chat))
+    await bot_user.click(MenuCB(action="admin").pack())
     await bot_user.click(AdminCB(action="test").pack())
     assert any("Статус подключения" in text for text in _texts(bot_chat))
+    await bot_user.click(MenuCB(action="admin").pack())
     await bot_user.click(AdminCB(action="exit").pack())
     assert any("Внимание" in text for text in _texts(bot_chat))
 
@@ -670,6 +699,7 @@ async def test_admin_extra_callbacks(bot_user, bot_chat, app_container: Containe
     await bot_user.send("Текст объявления")
     await bot_user.send("Отправить")
     assert any("Объявление отправлено" in text for text in _texts(bot_chat))
+    await bot_user.click(MenuCB(action="admin").pack())
     await bot_user.click(MenuCB(action="menu").pack())
     assert any("Главное меню" in text for text in _texts(bot_chat))
     await bot_user.send("/admin")
@@ -996,7 +1026,7 @@ async def test_autobook_auth_and_passenger_flow(
     assert any("Не похоже" in text for text in _texts(bot_chat))
     atlas_client.request_code_error = AtlasRateLimitError(15)
     await bot_user.send("8 (029) 123-45-67")
-    assert any("15 сек" in text for text in _texts(bot_chat))
+    assert any("Слишком много попыток" in text and "15 секунд" in text for text in _texts(bot_chat))
     atlas_client.request_code_error = None
     await bot_user.send("8 (029) 123-45-67")
     assert any("Код отправлен" in text for text in _texts(bot_chat))
@@ -1005,6 +1035,10 @@ async def test_autobook_auth_and_passenger_flow(
     await bot_user.send("/resend")
     assert len(atlas_client.phones_requested) >= 2
     assert atlas_client.phones_requested[-1] == "375291234567"
+    atlas_client.request_code_error = AtlasRateLimitError(600)
+    await bot_user.send("/resend")
+    assert any("Попробуйте ещё раз через 10 минут" in text for text in _texts(bot_chat))
+    atlas_client.request_code_error = None
     await bot_user.click(AtlasCB(action="resend").pack())
     assert len(atlas_client.phones_requested) >= 3
     assert atlas_client.phones_requested[-1] == "375291234567"

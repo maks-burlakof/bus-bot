@@ -20,9 +20,9 @@ from bus_bot.drivers.telegram.routers import (
 
 def build_root_router() -> Router:
     root = Router(name="root")
-    root.include_router(start.router)
     root.include_router(access.router)
     root.include_router(menu.router)
+    root.include_router(start.router)
     root.include_router(calendar.router)
     root.include_router(cities.router)
     root.include_router(notify.router)
