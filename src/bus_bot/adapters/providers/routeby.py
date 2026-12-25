@@ -116,7 +116,7 @@ class RouteByRideProvider:
             departure_stops=_parse_stops(ride.get("dischargeStops")),
             arrival_stops=_parse_stops(ride.get("pickupStops")),
             status=str(ride.get("status") or ""),
-            ride_id=str(ride.get("rideId") or ride.get("id") or ""),
+            ride_id=str(ride.get("id") or ride.get("rideId") or ""),
             operator_id=str(ride.get("partner") or ""),
         )
 

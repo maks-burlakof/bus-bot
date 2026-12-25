@@ -9,7 +9,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup
 from bus_bot.domain.models import UserRole
 from bus_bot.drivers.telegram.callbacks import ConfirmCB
 from bus_bot.drivers.telegram.helpers import ensure_admin_callback
-from bus_bot.drivers.telegram.keyboards import back_keyboard
+from bus_bot.drivers.telegram.keyboards import access_keyboard, back_keyboard
 from bus_bot.drivers.telegram.routers.admin import (
     complete_announcement,
     complete_exit,
@@ -26,12 +26,12 @@ if TYPE_CHECKING:
 router = Router(name="confirm")
 
 
-def _cancel_keyboard(flow: str, is_active_or_admin: bool) -> InlineKeyboardMarkup | None:
+def _cancel_keyboard(flow: str, is_active_or_admin: bool) -> InlineKeyboardMarkup:
     if flow in {"announcement", "exit", "restart"}:
         return back_keyboard("admin")
     if is_active_or_admin:
         return back_keyboard("menu")
-    return None
+    return access_keyboard()
 
 
 @router.callback_query(ConfirmCB.filter())
@@ -78,8 +78,9 @@ async def confirm_callback(
         await callback.answer(container.catalog.get("cancel"))
         user = await container.get_user(callback.from_user.id)
         active_or_admin = user is not None and (user.is_active or user.role is UserRole.ADMIN)
+        text_key = "cancel" if active_or_admin or flow != "feedback" else "code_entry_cancelled"
         await screen.show(
-            container.catalog.get("cancel"),
+            container.catalog.get(text_key),
             reply_markup=_cancel_keyboard(flow, active_or_admin),
             parse_mode=None,
         )

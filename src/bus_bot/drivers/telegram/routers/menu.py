@@ -124,17 +124,6 @@ async def menu_callback(
             parse_mode="Markdown",
         )
         return
-    if action == "faq":
-        await state.clear()
-        await callback.answer()
-        await show_screen(
-            callback,
-            container,
-            container.catalog.get("faq"),
-            reply_markup=back_keyboard("more"),
-            parse_mode="Markdown",
-        )
-        return
     if action == "feedback":
         await state.clear()
         await callback.answer()

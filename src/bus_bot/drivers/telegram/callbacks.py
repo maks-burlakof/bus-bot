@@ -85,6 +85,10 @@ class AccessCB(CallbackData, prefix="access"):
     request_id: int
 
 
+class AccessMenuCB(CallbackData, prefix="accessmenu"):
+    action: str
+
+
 class ConfirmCB(CallbackData, prefix="confirm"):
     flow: str
     action: str

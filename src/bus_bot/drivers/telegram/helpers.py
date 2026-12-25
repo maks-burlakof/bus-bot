@@ -7,7 +7,7 @@ from html import escape
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
-from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message, ReplyKeyboardRemove
 
 from bus_bot.domain.models import (
     AccessRequest,
@@ -24,10 +24,7 @@ from bus_bot.drivers.telegram.formatters import (
     format_system_entry,
     format_track_body,
 )
-from bus_bot.drivers.telegram.keyboards import (
-    main_menu_keyboard,
-    main_reply_keyboard,
-)
+from bus_bot.drivers.telegram.keyboards import main_menu_keyboard
 from bus_bot.drivers.telegram.screen import callback_chat_id, show_screen
 from bus_bot.drivers.telegram.texts import MessageCatalog
 from bus_bot.tools.logs import ordered_field_keys
@@ -96,8 +93,6 @@ async def send_approved_welcome(
     *,
     first_name: str | None = None,
 ) -> None:
-    user = await container.get_user(user_id)
-    is_admin = _is_admin(container, chat_id, user)
     text = container.catalog.get("start_features")
     if first_name:
         text = f"Привет, {first_name} 👋!\n\n{text}"
@@ -105,7 +100,7 @@ async def send_approved_welcome(
         chat_id,
         text,
         parse_mode="Markdown",
-        reply_markup=main_reply_keyboard(is_admin, bool(user and user.auto_book_enabled)),
+        reply_markup=ReplyKeyboardRemove(),
         disable_notification=True,
     )
     await send_main_menu_to_chat(chat_id, user_id, container)

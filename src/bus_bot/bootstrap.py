@@ -61,6 +61,7 @@ from bus_bot.use_cases.search import (
     AddFavoriteUseCase,
     CleanSearchHistoryUseCase,
     GetFavoriteUseCase,
+    IsFavoriteUseCase,
     ListFavoritesUseCase,
     RecentSearchesUseCase,
     RemoveFavoriteUseCase,
@@ -205,6 +206,7 @@ class Container:
         self.remove_favorite = RemoveFavoriteUseCase(db)
         self.list_favorites = ListFavoritesUseCase(db)
         self.get_favorite = GetFavoriteUseCase(db)
+        self.is_favorite = IsFavoriteUseCase(db)
         self.system_status = GetSystemStatusUseCase(db, clock)
         self.update_system_state = UpdateSystemStateUseCase(db, clock)
         self.initialize_system = InitializeSystemUseCase(db, clock)

@@ -16,6 +16,7 @@ from bus_bot.domain.models import (
 )
 from bus_bot.drivers.telegram.callbacks import (
     AccessCB,
+    AccessMenuCB,
     AdminCB,
     AdminUserCB,
     CalendarCB,
@@ -33,8 +34,7 @@ from bus_bot.drivers.telegram.keyboards import (
     ACCESS_REQUEST_BUTTON,
     AUTOBOOK_BUTTON,
     CANCEL_BUTTON,
-    MAIN_MENU_BUTTON,
-    access_reply_keyboard,
+    access_keyboard,
     access_request_keyboard,
     access_requests_keyboard,
     admin_keyboard,
@@ -44,8 +44,8 @@ from bus_bot.drivers.telegram.keyboards import (
     buy_ticket_reminder_keyboard,
     calendar_keyboard,
     cancel_confirm_keyboard,
-    cancel_reply_keyboard,
     cities_keyboard,
+    code_cancel_keyboard,
     confirm_keyboard,
     db_keyboard,
     departure_time_keyboard,
@@ -53,7 +53,6 @@ from bus_bot.drivers.telegram.keyboards import (
     invites_keyboard,
     logs_keyboard,
     main_menu_keyboard,
-    main_reply_keyboard,
     months_keyboard,
     more_keyboard,
     notify_keyboard,
@@ -134,63 +133,34 @@ def _track() -> TrackedRide:
 
 
 def test_main_keyboards() -> None:
-    regular = main_reply_keyboard(False)
-    admin = main_reply_keyboard(True)
-    regular_buttons = [button.text for row in regular.keyboard for button in row]
-    admin_buttons = [button.text for row in admin.keyboard for button in row]
     expected_regular = [
-        MAIN_MENU_BUTTON,
         "🚌 Мои маршрутки",
         "🔔 Напоминания",
         "🔎 Найти рейс",
         "⭐ Избранное",
         "⚙️ Ещё",
     ]
-    assert regular_buttons == expected_regular
-    assert admin_buttons == [*expected_regular, "🛠 Админ"]
-    assert len(regular.keyboard[0]) == 1
-    assert len(admin.keyboard[0]) == 1
-    assert [button.text for button in regular.keyboard[-1]] == ["⚙️ Ещё"]
-    assert [button.text for button in admin.keyboard[-2]] == ["⚙️ Ещё"]
-    assert [button.text for button in admin.keyboard[-1]] == ["🛠 Админ"]
-
     expected_autobook = [
-        MAIN_MENU_BUTTON,
         "🚌 Мои маршрутки",
         "🔔 Напоминания",
         "🔎 Найти рейс",
         "⭐ Избранное",
         AUTOBOOK_BUTTON,
         "⚙️ Ещё",
-    ]
-    autobook_regular = main_reply_keyboard(False, auto_book_enabled=True)
-    autobook_admin = main_reply_keyboard(True, auto_book_enabled=True)
-    assert [button.text for row in autobook_regular.keyboard for button in row] == expected_autobook
-    assert [button.text for row in autobook_admin.keyboard for button in row] == [
-        *expected_autobook,
-        "🛠 Админ",
-    ]
-    assert [[button.text for button in row] for row in autobook_regular.keyboard][-1] == [
-        AUTOBOOK_BUTTON,
-        "⚙️ Ещё",
-    ]
-    assert [[button.text for button in row] for row in autobook_admin.keyboard][-2:] == [
-        [AUTOBOOK_BUTTON, "⚙️ Ещё"],
-        ["🛠 Админ"],
     ]
 
     inline_regular = [button.text for row in main_menu_keyboard(False).inline_keyboard for button in row]
     inline_admin = [button.text for row in main_menu_keyboard(True).inline_keyboard for button in row]
-    assert inline_regular == expected_regular[1:]
-    assert inline_admin == [*expected_regular[1:], "🛠 Админ"]
+    assert inline_regular == expected_regular
+    assert inline_admin == [*expected_regular, "🛠 Админ"]
     inline_autobook = [
         button.text for row in main_menu_keyboard(False, auto_book_enabled=True).inline_keyboard for button in row
     ]
     inline_autobook_admin = [
         button.text for row in main_menu_keyboard(True, auto_book_enabled=True).inline_keyboard for button in row
     ]
-    assert inline_autobook == expected_autobook[1:]
-    assert inline_autobook_admin == [*expected_autobook[1:], "🛠 Админ"]
+    assert inline_autobook == expected_autobook
+    assert inline_autobook_admin == [*expected_autobook, "🛠 Админ"]
 
     inline_regular_rows = [[button.text for button in row] for row in main_menu_keyboard(False).inline_keyboard]
     inline_admin_rows = [[button.text for button in row] for row in main_menu_keyboard(True).inline_keyboard]
@@ -212,7 +182,12 @@ def test_main_keyboards() -> None:
 def test_calendar_keyboards() -> None:
     today = date(2026, 12, 5)
     assert calendar_keyboard("search", 2026, 12, today).inline_keyboard
-    assert months_keyboard("search", 2026).inline_keyboard
+    months = months_keyboard("search", 2026, 12)
+    assert months.inline_keyboard
+    back = months.inline_keyboard[-1][0]
+    assert back.text == "← Назад"
+    callback = CalendarCB.unpack(back.callback_data or "")
+    assert (callback.flow, callback.action, callback.year, callback.month) == ("search", "month", 2026, 12)
 
 
 def test_city_keyboard() -> None:
@@ -221,6 +196,41 @@ def test_city_keyboard() -> None:
     assert empty.inline_keyboard
     selected = cities_keyboard("track", travel_date, "c620127", "c625144")
     assert selected.inline_keyboard
+    favorite = FavoriteRoute(
+        id=1,
+        user_id=1001,
+        city_from="Витебск",
+        city_to="Минск",
+        label=None,
+        created_at=NOW,
+    )
+    with_favorite = cities_keyboard("search", travel_date, None, None, [favorite])
+    shortcut = with_favorite.inline_keyboard[0][0]
+    assert shortcut.text == "⭐ Витебск → Минск"
+    callback = CityCB.unpack(shortcut.callback_data or "")
+    assert (callback.flow, callback.action, callback.date, callback.from_id, callback.to_id) == (
+        "search",
+        "submit",
+        "2026-12-10",
+        "c620127",
+        "c625144",
+    )
+    selected_with_favorite = cities_keyboard("track", travel_date, "c620127", "c625144", [favorite])
+    assert not any(button.text.startswith("⭐") for row in selected_with_favorite.inline_keyboard for button in row)
+    many = [
+        FavoriteRoute(
+            id=index,
+            user_id=1001,
+            city_from="Витебск",
+            city_to="Минск",
+            label=None,
+            created_at=NOW,
+        )
+        for index in range(1, 5)
+    ]
+    capped = cities_keyboard("search", travel_date, None, None, many)
+    stars = [button for row in capped.inline_keyboard for button in row if button.text.startswith("⭐")]
+    assert len(stars) == 3
 
 
 def test_ride_keyboards() -> None:
@@ -228,7 +238,15 @@ def test_ride_keyboards() -> None:
     assert departure_time_keyboard("track", date(2026, 12, 10), "c620127", "c625144", rides).inline_keyboard
     assert buy_ticket_keyboard("https://example.com").inline_keyboard
     assert buy_ticket_reminder_keyboard("https://example.com").inline_keyboard
-    assert search_results_keyboard("https://example.com", "c620127", "c625144").inline_keyboard
+    results = search_results_keyboard("https://example.com", "c620127", "c625144")
+    assert any(button.text == "⭐ В избранное" for row in results.inline_keyboard for button in row)
+    favorite_results = search_results_keyboard(
+        "https://example.com",
+        "c620127",
+        "c625144",
+        is_favorite=True,
+    )
+    assert not any(button.text == "⭐ В избранное" for row in favorite_results.inline_keyboard for button in row)
 
 
 def test_list_keyboards() -> None:
@@ -249,11 +267,15 @@ def test_list_keyboards() -> None:
 
 
 def test_access_keyboards() -> None:
-    reply = access_reply_keyboard()
-    buttons = [button.text for row in reply.keyboard for button in row]
+    keyboard = access_keyboard()
+    buttons = [button.text for row in keyboard.inline_keyboard for button in row]
     assert buttons == [ACCESS_REQUEST_BUTTON, ACCESS_CODE_BUTTON, ACCESS_FEEDBACK_BUTTON]
-    cancel = cancel_reply_keyboard()
-    assert [button.text for row in cancel.keyboard for button in row] == [CANCEL_BUTTON]
+    callbacks = [AccessMenuCB.unpack(button.callback_data or "") for row in keyboard.inline_keyboard for button in row]
+    assert [item.action for item in callbacks] == ["request", "code", "feedback"]
+    cancel = code_cancel_keyboard()
+    assert [button.text for row in cancel.inline_keyboard for button in row] == [CANCEL_BUTTON]
+    cancel_callback = AccessMenuCB.unpack(cancel.inline_keyboard[0][0].callback_data or "")
+    assert cancel_callback.action == "cancel"
     request = access_request_keyboard(7)
     assert [button.text for row in request.inline_keyboard for button in row] == [
         "✅ Разрешить",
@@ -268,7 +290,7 @@ def test_access_keyboards() -> None:
 def test_admin_keyboards() -> None:
     more = more_keyboard()
     more_buttons = [button.text for row in more.inline_keyboard for button in row]
-    assert more_buttons == ["📂 О проекте", "❓ FAQ", "📡 Обратная связь", "← Назад"]
+    assert more_buttons == ["📂 О проекте", "📡 Обратная связь", "← Назад"]
     admin_buttons = [button.text for row in admin_keyboard().inline_keyboard for button in row]
     assert "👥 Пользователи" in admin_buttons
     assert "🤖 Автобронирование" not in admin_buttons

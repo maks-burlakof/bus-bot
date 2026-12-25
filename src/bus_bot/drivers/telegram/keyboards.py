@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import calendar
+from collections.abc import Sequence
 from datetime import date
 
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup
-from aiogram.utils.keyboard import InlineKeyboardBuilder, ReplyKeyboardBuilder
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.utils.keyboard import InlineKeyboardBuilder
 
-from bus_bot.domain.cities import CITIES
+from bus_bot.domain.cities import CITIES, find_city
 from bus_bot.domain.models import (
     AccessRequestStatus,
     FavoriteRoute,
@@ -17,6 +18,7 @@ from bus_bot.domain.models import (
 )
 from bus_bot.drivers.telegram.callbacks import (
     AccessCB,
+    AccessMenuCB,
     AdminCB,
     AdminUserCB,
     AtlasCB,
@@ -46,22 +48,22 @@ ACCESS_REQUEST_BUTTON = "🙋 Я кореш, запросить доступ"
 ACCESS_CODE_BUTTON = "🔑 Ввести пригласительный код"
 ACCESS_FEEDBACK_BUTTON = "✍️ Написать админу"
 CANCEL_BUTTON = "❌ Отмена"
+MAX_FAVORITE_SHORTCUTS = 3
 
 
-def access_reply_keyboard() -> ReplyKeyboardMarkup:
-    builder = ReplyKeyboardBuilder()
-    builder.button(text=ACCESS_REQUEST_BUTTON)
-    builder.button(text=ACCESS_CODE_BUTTON)
-    builder.button(text=ACCESS_FEEDBACK_BUTTON)
+def access_keyboard() -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(text=ACCESS_REQUEST_BUTTON, callback_data=AccessMenuCB(action="request"))
+    builder.button(text=ACCESS_CODE_BUTTON, callback_data=AccessMenuCB(action="code"))
+    builder.button(text=ACCESS_FEEDBACK_BUTTON, callback_data=AccessMenuCB(action="feedback"))
     builder.adjust(1)
-    return builder.as_markup(resize_keyboard=True)
+    return builder.as_markup()
 
 
-def cancel_reply_keyboard() -> ReplyKeyboardMarkup:
-    builder = ReplyKeyboardBuilder()
-    builder.button(text=CANCEL_BUTTON)
-    builder.adjust(1)
-    return builder.as_markup(resize_keyboard=True)
+def code_cancel_keyboard() -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(text=CANCEL_BUTTON, callback_data=AccessMenuCB(action="cancel"))
+    return builder.as_markup()
 
 
 def access_request_keyboard(request_id: int) -> InlineKeyboardMarkup:
@@ -80,29 +82,6 @@ def access_request_keyboard(request_id: int) -> InlineKeyboardMarkup:
     )
     builder.adjust(1)
     return builder.as_markup()
-
-
-def main_reply_keyboard(is_admin: bool, auto_book_enabled: bool = False) -> ReplyKeyboardMarkup:
-    builder = ReplyKeyboardBuilder()
-    builder.button(text=MAIN_MENU_BUTTON)
-    builder.button(text="🚌 Мои маршрутки")
-    builder.button(text="🔔 Напоминания")
-    builder.button(text="🔎 Найти рейс")
-    builder.button(text="⭐ Избранное")
-    if auto_book_enabled:
-        builder.button(text=AUTOBOOK_BUTTON)
-    builder.button(text="⚙️ Ещё")
-    if is_admin:
-        builder.button(text="🛠 Админ")
-    if auto_book_enabled and is_admin:
-        builder.adjust(1, 2, 2, 2, 1)
-    elif auto_book_enabled:
-        builder.adjust(1, 2, 2, 2)
-    elif is_admin:
-        builder.adjust(1, 2, 2, 1, 1)
-    else:
-        builder.adjust(1, 2, 2, 1)
-    return builder.as_markup(resize_keyboard=True)
 
 
 def main_menu_keyboard(is_admin: bool, auto_book_enabled: bool = False) -> InlineKeyboardMarkup:
@@ -197,7 +176,7 @@ def calendar_keyboard(flow: str, year: int, month: int, today: date) -> InlineKe
     return builder.as_markup()
 
 
-def months_keyboard(flow: str, year: int) -> InlineKeyboardMarkup:
+def months_keyboard(flow: str, year: int, month: int = 1) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     from bus_bot.drivers.telegram.formatters import MONTHS_CALENDAR
 
@@ -224,9 +203,13 @@ def months_keyboard(flow: str, year: int) -> InlineKeyboardMarkup:
         )
     builder.row(
         InlineKeyboardButton(
+            text="← Назад",
+            callback_data=CalendarCB(flow=flow, action="month", year=year, month=month).pack(),
+        ),
+        InlineKeyboardButton(
             text="❌ Отмена",
-            callback_data=CalendarCB(flow=flow, action="cancel", year=year, month=1).pack(),
-        )
+            callback_data=CalendarCB(flow=flow, action="cancel", year=year, month=month).pack(),
+        ),
     )
     return builder.as_markup()
 
@@ -236,9 +219,32 @@ def cities_keyboard(
     travel_date: date,
     city_from_id: str | None,
     city_to_id: str | None,
+    favorites: Sequence[FavoriteRoute] = (),
 ) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     date_text = travel_date.isoformat()
+    if city_from_id is None and city_to_id is None:
+        shown = 0
+        for favorite in favorites:
+            if shown >= MAX_FAVORITE_SHORTCUTS:
+                break
+            favorite_from = find_city(favorite.city_from)
+            favorite_to = find_city(favorite.city_to)
+            if favorite_from is None or favorite_to is None:
+                continue
+            builder.row(
+                InlineKeyboardButton(
+                    text=f"⭐ {favorite_from.name} → {favorite_to.name}",
+                    callback_data=CityCB(
+                        flow=flow,
+                        action="submit",
+                        date=date_text,
+                        from_id=favorite_from.external_id,
+                        to_id=favorite_to.external_id,
+                    ).pack(),
+                )
+            )
+            shown += 1
     builder.row(
         InlineKeyboardButton(
             text="Отправление:",
@@ -424,10 +430,9 @@ def favorites_keyboard(favorites: list[FavoriteRoute]) -> InlineKeyboardMarkup:
 def more_keyboard() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(text="📂 О проекте", callback_data=MenuCB(action="description"))
-    builder.button(text="❓ FAQ", callback_data=MenuCB(action="faq"))
     builder.button(text="📡 Обратная связь", callback_data=MenuCB(action="feedback"))
     builder.button(text="← Назад", callback_data=MenuCB(action="menu"))
-    builder.adjust(2, 1, 1)
+    builder.adjust(2, 1)
     return builder.as_markup()
 
 
@@ -926,15 +931,21 @@ def buy_ticket_keyboard(url: str, *, back_callback: str | None = None) -> Inline
     return builder.as_markup()
 
 
-def search_results_keyboard(url: str, city_from_id: str, city_to_id: str) -> InlineKeyboardMarkup:
+def search_results_keyboard(
+    url: str,
+    city_from_id: str,
+    city_to_id: str,
+    is_favorite: bool = False,
+) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(text="💳 Заказать на сайте", url=url)
-    builder.button(
-        text="⭐ В избранное",
-        callback_data=FavoriteCB(action="add", from_id=city_from_id, to_id=city_to_id),
-    )
+    if not is_favorite:
+        builder.button(
+            text="⭐ В избранное",
+            callback_data=FavoriteCB(action="add", from_id=city_from_id, to_id=city_to_id),
+        )
     builder.button(text="← Назад", callback_data=MenuCB(action="menu"))
-    builder.adjust(1, 1, 1)
+    builder.adjust(1)
     return builder.as_markup()
 
 

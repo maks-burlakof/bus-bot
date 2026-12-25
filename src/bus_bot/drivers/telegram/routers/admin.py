@@ -9,7 +9,7 @@ from aiogram import F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, Message, ReplyKeyboardMarkup
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message, ReplyKeyboardRemove
 
 from bus_bot.domain.constants import MAX_AUTO_BOOK_TRACK_LIMIT, MAX_NOTIFY_LIMIT, MAX_TRACK_LIMIT
 from bus_bot.domain.models import AtlasAccountStatus, User, UserRole
@@ -26,9 +26,10 @@ from bus_bot.drivers.telegram.helpers import (
     paginate_user_pages,
     send_approved_welcome,
     send_main_menu,
+    send_main_menu_to_chat,
 )
 from bus_bot.drivers.telegram.keyboards import (
-    access_reply_keyboard,
+    access_keyboard,
     access_requests_keyboard,
     admin_keyboard,
     admin_test_settings_keyboard,
@@ -38,7 +39,6 @@ from bus_bot.drivers.telegram.keyboards import (
     db_keyboard,
     invites_keyboard,
     logs_keyboard,
-    main_reply_keyboard,
     restart_confirm_keyboard,
     system_keyboard,
     users_keyboard,
@@ -74,7 +74,7 @@ async def _safe_notify(
     user: User,
     text: str,
     *,
-    reply_markup: ReplyKeyboardMarkup | None = None,
+    reply_markup: InlineKeyboardMarkup | ReplyKeyboardRemove | None = None,
 ) -> None:
     with contextlib.suppress(TelegramAPIError):
         await container.bot.send_message(user.chat_id, text, reply_markup=reply_markup)
@@ -172,8 +172,15 @@ async def execute_user_status_action(
             container,
             unbanned,
             container.catalog.get("user_admin_unbanned_notify"),
-            reply_markup=main_reply_keyboard(is_admin, unbanned.auto_book_enabled),
+            reply_markup=ReplyKeyboardRemove(),
         )
+        with contextlib.suppress(TelegramAPIError):
+            await send_main_menu_to_chat(
+                unbanned.chat_id,
+                unbanned.user_id,
+                container,
+                is_admin=is_admin,
+            )
         return None
     if flow == "user_approve":
         approved = await container.approve_user(user_id, admin_id=admin_id)
@@ -197,7 +204,7 @@ async def execute_user_status_action(
             container,
             denied,
             container.catalog.get(text_key),
-            reply_markup=access_reply_keyboard(),
+            reply_markup=access_keyboard(),
         )
         return None
     return container.catalog.get("no_records")

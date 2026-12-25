@@ -12,7 +12,7 @@ from bus_bot.drivers.telegram.helpers import (
     ensure_admin_callback,
     send_approved_welcome,
 )
-from bus_bot.drivers.telegram.keyboards import access_reply_keyboard
+from bus_bot.drivers.telegram.keyboards import access_keyboard
 from bus_bot.drivers.telegram.routers.admin import show_access_requests
 from bus_bot.use_cases.access import AccessDecision
 
@@ -68,7 +68,7 @@ async def access_callback(
             await container.bot.send_message(
                 user.chat_id,
                 container.catalog.get("access_rejected"),
-                reply_markup=access_reply_keyboard(),
+                reply_markup=access_keyboard(),
                 disable_notification=True,
             )
     await show_access_requests(callback, container)

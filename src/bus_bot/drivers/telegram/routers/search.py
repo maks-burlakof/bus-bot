@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import contextlib
 from datetime import date
 from typing import TYPE_CHECKING
 
 import structlog
 from aiogram import Router
+from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
@@ -102,11 +104,12 @@ async def search_on_date(
         await state.clear()
         await search_route_selected(callback, container, travel_date, favorite_from, favorite_to)
         return
+    favorites = await container.list_favorites(callback.from_user.id)
     await show_screen(
         callback,
         container,
         cities_prompt(container, travel_date),
-        reply_markup=cities_keyboard("search", travel_date, None, None),
+        reply_markup=cities_keyboard("search", travel_date, None, None, favorites),
         parse_mode="HTML",
     )
 
@@ -154,12 +157,18 @@ async def search_route_selected(
         travel_date,
         outcome.rides,
     )
+    is_favorite = await container.is_favorite(
+        callback.from_user.id,
+        city_from.name,
+        city_to.name,
+    )
     await screen.show(
         text,
         reply_markup=search_results_keyboard(
             container.provider.build_ticket_url(city_from.name, city_to.name, travel_date),
             city_from.external_id,
             city_to.external_id,
+            is_favorite=is_favorite,
         ),
         parse_mode="Markdown",
     )
@@ -175,15 +184,29 @@ async def search_route_selected(
 async def show_favorites(target: Message | CallbackQuery, container: Container) -> None:
     user_id = target.from_user.id if target.from_user else 0
     favorites = await container.list_favorites(user_id)
-    if favorites:
-        lines = [container.catalog.get("favorites_header") + "\n\n"]
-        for favorite in favorites:
-            lines.append(f"• {favorite.city_from} → {favorite.city_to}\n")
-        text = "".join(lines)
-    else:
-        text = container.catalog.get("no_favorites")
+    text = container.catalog.get("favorites_header") if favorites else container.catalog.get("no_favorites")
     keyboard = favorites_keyboard(favorites)
-    await show_screen(target, container, text, reply_markup=keyboard, parse_mode=None)
+    await show_screen(target, container, text, reply_markup=keyboard, parse_mode="Markdown")
+
+
+async def _remove_favorite_button(callback: CallbackQuery, callback_data: FavoriteCB) -> None:
+    message = callback.message
+    if not isinstance(message, Message):
+        return
+    markup = message.reply_markup
+    if not isinstance(markup, InlineKeyboardMarkup):
+        return
+    target = FavoriteCB(
+        action="add",
+        from_id=callback_data.from_id,
+        to_id=callback_data.to_id,
+    ).pack()
+    rows = [[button for button in row if button.callback_data != target] for row in markup.inline_keyboard]
+    if all(len(row) == len(source) for row, source in zip(rows, markup.inline_keyboard, strict=True)):
+        return
+    filtered = [row for row in rows if row]
+    with contextlib.suppress(TelegramAPIError):
+        await message.edit_reply_markup(reply_markup=InlineKeyboardMarkup(inline_keyboard=filtered))
 
 
 @router.message(Command("find"), AllowedUserFilter())
@@ -211,6 +234,7 @@ async def favorite_callback(
         outcome = await container.add_favorite(user_id, city_from.name, city_to.name)
         key = "favorite_added" if outcome.result is AddFavoriteResult.ADDED else "favorite_exists"
         await callback.answer(container.catalog.get(key), show_alert=True)
+        await _remove_favorite_button(callback, callback_data)
         return
     if action == "delete":
         removed = await container.remove_favorite(callback_data.favorite_id, user_id)

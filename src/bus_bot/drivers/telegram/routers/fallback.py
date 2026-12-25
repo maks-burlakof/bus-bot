@@ -60,6 +60,11 @@ async def _run_nl_search(
             parse_mode=None,
         )
         return
+    is_favorite = await container.is_favorite(
+        user_id,
+        parsed.city_from.name,
+        parsed.city_to.name,
+    )
     await screen.show(
         format_search_results(
             container.catalog,
@@ -77,6 +82,7 @@ async def _run_nl_search(
             ),
             parsed.city_from.external_id,
             parsed.city_to.external_id,
+            is_favorite=is_favorite,
         ),
     )
 

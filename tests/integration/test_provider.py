@@ -14,6 +14,9 @@ def _payload() -> dict:
     return {
         "rides": [
             {
+                "id": "ims4:uuid-1:1:c620127:c625144",
+                "rideId": "ims4:uuid-1",
+                "partner": "652",
                 "departure": "2026-12-06T04:30:00",
                 "arrival": "2026-12-06T08:40:00",
                 "price": 35,
@@ -52,6 +55,8 @@ async def test_search_parses_rides() -> None:
         assert ride.price == 35
         assert ride.free_seats == 2
         assert ride.driver is None
+        assert ride.ride_id == "ims4:uuid-1:1:c620127:c625144"
+        assert ride.operator_id == "652"
         assert ride.departure_stops[0].name == "Автовокзал"
         assert await provider.get_free_seats("Витебск", "Минск", date(2026, 12, 6), ride.departure_time) == 2
         assert "from=c620127" in provider.build_ticket_url("Витебск", "Минск", date(2026, 12, 6))

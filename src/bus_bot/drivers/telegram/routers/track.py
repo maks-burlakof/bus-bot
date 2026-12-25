@@ -121,11 +121,12 @@ async def track_on_date(callback: CallbackQuery, container: Container, travel_da
             parse_mode=None,
         )
         return
+    favorites = await container.list_favorites(callback.from_user.id)
     await show_screen(
         callback,
         container,
         cities_prompt(container, travel_date),
-        reply_markup=cities_keyboard("track", travel_date, None, None),
+        reply_markup=cities_keyboard("track", travel_date, None, None, favorites),
         parse_mode="HTML",
     )
 
