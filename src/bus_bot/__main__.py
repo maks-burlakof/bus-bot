@@ -1,6 +1,7 @@
 import asyncio
-import contextlib
+import logging
 import os
+import sys
 import tempfile
 from pathlib import Path
 
@@ -23,7 +24,7 @@ async def _heartbeat() -> None:
         await asyncio.sleep(15)
 
 
-async def run() -> None:
+async def run() -> bool:
     settings = Settings()
     setup_logging(settings)
     container = await build_container(settings)
@@ -35,7 +36,7 @@ async def run() -> None:
         logger.info("bot.connected", username=me.username, version=settings.environment)
         if settings.scheduler_enabled:
             scheduler.start()
-        while not container.shutdown_event.is_set():
+        while not container.shutdown_event.is_set() and not container.restart_event.is_set():
             try:
                 await container.dispatcher.start_polling(
                     container.bot,
@@ -47,7 +48,7 @@ async def run() -> None:
                     container.clock.now(),
                 )
                 await container.notify_admin_of_error(error)
-                if container.shutdown_event.is_set():
+                if container.shutdown_event.is_set() or container.restart_event.is_set():
                     break
                 await asyncio.sleep(5)
             else:
@@ -56,11 +57,20 @@ async def run() -> None:
         heartbeat_task.cancel()
         scheduler.shutdown()
         await container.shutdown()
+    return container.restart_event.is_set()
 
 
 def main() -> None:
-    with contextlib.suppress(KeyboardInterrupt):
-        asyncio.run(run())
+    while True:
+        try:
+            should_restart = asyncio.run(run())
+        except KeyboardInterrupt:
+            return
+        if not should_restart:
+            return
+        logging.shutdown()
+        # Replace the current process with a fresh bot process for a clean in-place restart.
+        os.execv(sys.executable, [sys.executable, "-m", "bus_bot"])  # noqa: S606
 
 
 if __name__ == "__main__":

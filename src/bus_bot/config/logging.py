@@ -1,5 +1,6 @@
 import logging
 import sys
+from logging.handlers import RotatingFileHandler
 from typing import Any
 
 import structlog
@@ -166,11 +167,31 @@ def setup_logging(settings: Settings) -> None:
     console_handler = logging.StreamHandler(sys.stdout)
     console_handler.setFormatter(formatter)
 
+    log_path = settings.resolved_log_file
+    file_handler: RotatingFileHandler | None = None
+    file_error: OSError | None = None
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        file_handler = RotatingFileHandler(
+            log_path,
+            maxBytes=5 * 1024 * 1024,
+            backupCount=3,
+            encoding="utf-8",
+        )
+        file_handler.setFormatter(formatter)
+    except OSError as error:
+        file_error = error
+
     root = logging.getLogger()
     root.handlers.clear()
     root.setLevel(level)
     root.addHandler(console_handler)
+    if file_handler is not None:
+        root.addHandler(file_handler)
     root.propagate = False
+
+    if file_error is not None:
+        logging.getLogger(__name__).warning("Log file is unavailable: %s", log_path)
 
     logging.getLogger("aiogram").setLevel(logging.WARNING)
     logging.getLogger("aiohttp.access").setLevel(logging.WARNING)

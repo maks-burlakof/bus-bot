@@ -13,14 +13,16 @@ from aiogram.types import CallbackQuery, Message, ReplyKeyboardMarkup
 
 from bus_bot.domain.constants import MAX_AUTO_BOOK_TRACK_LIMIT, MAX_NOTIFY_LIMIT, MAX_TRACK_LIMIT
 from bus_bot.domain.models import User, UserRole
-from bus_bot.drivers.telegram.callbacks import AdminCB, AdminUserCB
+from bus_bot.drivers.telegram.callbacks import AdminCB, AdminUserCB, LogsCB
 from bus_bot.drivers.telegram.helpers import (
     ensure_admin_callback,
     format_access_request,
     format_admin_user_settings,
     format_database_view,
+    format_logs_page,
     format_system_status,
     format_users_page,
+    paginate_log_entries,
     paginate_user_pages,
     send_approved_welcome,
     send_main_menu,
@@ -34,7 +36,9 @@ from bus_bot.drivers.telegram.keyboards import (
     confirm_keyboard,
     db_keyboard,
     invites_keyboard,
+    logs_keyboard,
     main_reply_keyboard,
+    restart_confirm_keyboard,
     system_keyboard,
     users_keyboard,
 )
@@ -47,6 +51,7 @@ from bus_bot.drivers.telegram.screen import (
     state_screen_prompt,
 )
 from bus_bot.drivers.telegram.states import AnnouncementStates, ExitStates
+from bus_bot.use_cases.logs import LOG_LEVELS
 from bus_bot.use_cases.users import AdminUserSummary
 
 if TYPE_CHECKING:
@@ -314,6 +319,34 @@ async def _show_system(target: Message | CallbackQuery, container: Container) ->
     await show_screen(target, container, text, reply_markup=system_keyboard(), parse_mode="Markdown")
 
 
+async def _show_logs(
+    target: Message | CallbackQuery,
+    container: Container,
+    *,
+    level: str = "all",
+    page: int = 0,
+) -> None:
+    selected = level if level in LOG_LEVELS else "all"
+    entries = await container.read_logs(selected)
+    pages = paginate_log_entries(entries, timezone=container.settings.tz)
+    total_pages = len(pages)
+    page = max(0, min(page, total_pages - 1))
+    text = format_logs_page(
+        pages[page],
+        level=selected,
+        page=page,
+        total_pages=total_pages,
+        total_entries=len(entries),
+    )
+    await show_screen(
+        target,
+        container,
+        text,
+        reply_markup=logs_keyboard(selected, page, total_pages),
+        parse_mode="HTML",
+    )
+
+
 async def _notify_autobook_disabled(
     container: Container,
     user: User,
@@ -374,6 +407,24 @@ async def complete_announcement(screen: Screen, text: str, container: Container)
 async def complete_exit(screen: Screen, container: Container) -> None:
     await screen.show(container.catalog.get("exit_exit"), parse_mode=None)
     logger.critical("bot.exit_requested")
+    container.shutdown_event.set()
+    await container.dispatcher.stop_polling()
+
+
+async def _restart_start(target: Message | CallbackQuery, container: Container) -> None:
+    await show_screen(
+        target,
+        container,
+        container.catalog.get("restart_confirm"),
+        reply_markup=restart_confirm_keyboard(),
+        parse_mode="Markdown",
+    )
+
+
+async def complete_restart(screen: Screen, container: Container) -> None:
+    await screen.show(container.catalog.get("restart_restart"), parse_mode=None)
+    logger.critical("bot.restart_requested")
+    container.restart_event.set()
     container.shutdown_event.set()
     await container.dispatcher.stop_polling()
 
@@ -502,6 +553,11 @@ async def admin_callback(
         text = format_system_status(status, container.clock.now())
         await show_screen(callback, container, text, reply_markup=system_keyboard(), parse_mode="Markdown")
         return
+    if action == "logs":
+        await state.clear()
+        await callback.answer()
+        await _show_logs(callback, container)
+        return
     if action == "announcement":
         await callback.answer()
         await _announcement_start(callback, container, state)
@@ -514,6 +570,11 @@ async def admin_callback(
     if action == "exit":
         await callback.answer()
         await _exit_start(callback, container, state)
+        return
+    if action == "restart":
+        await state.clear()
+        await callback.answer()
+        await _restart_start(callback, container)
         return
     if action == "menu":
         await state.clear()
@@ -607,3 +668,20 @@ async def admin_user_callback(
         await _show_user_confirm(callback, container, summary, kind, page)
         return
     await callback.answer(container.catalog.get("no_records"))
+
+
+@router.callback_query(LogsCB.filter())
+async def logs_callback(
+    callback: CallbackQuery,
+    callback_data: LogsCB,
+    container: Container,
+) -> None:
+    if not await ensure_admin_callback(callback, container):
+        return
+    level = callback_data.level if callback_data.level in LOG_LEVELS else "all"
+    page = max(0, callback_data.page)
+    if callback_data.action == "refresh":
+        await callback.answer(container.catalog.get("updated"))
+    else:
+        await callback.answer()
+    await _show_logs(callback, container, level=level, page=page)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import random
 from collections.abc import AsyncIterator
 from dataclasses import replace
@@ -32,6 +33,7 @@ from bus_bot.drivers.telegram.callbacks import (
     CityCB,
     ConfirmCB,
     FavoriteCB,
+    LogsCB,
     MenuCB,
     NotifyCB,
     TimeCB,
@@ -599,6 +601,8 @@ async def test_admin_flow(bot_user, bot_chat, app_container: Container) -> None:
     await bot_user.click(AdminCB(action="access").pack())
     assert any("Новых заявок" in text for text in _texts(bot_chat))
     await bot_user.click(MenuCB(action="admin").pack())
+    await bot_user.click(AdminCB(action="invites").pack())
+    assert any("пригласительные" in text.lower() for text in _texts(bot_chat))
     await bot_user.click(AdminCB(action="invites_create").pack())
     assert any("пригласительных кодов" in text for text in _texts(bot_chat))
     await bot_user.click(AdminCB(action="invites_prune").pack())
@@ -618,6 +622,7 @@ async def test_admin_flow(bot_user, bot_chat, app_container: Container) -> None:
     await bot_user.click(AdminCB(action="test").pack())
     assert any("Статус подключения" in text for text in _texts(bot_chat))
     await bot_user.click(MenuCB(action="admin").pack())
+    await bot_user.click(AdminCB(action="system").pack())
     await bot_user.click(AdminCB(action="exit").pack())
     assert any("Внимание" in text for text in _texts(bot_chat))
 
@@ -843,6 +848,7 @@ async def test_admin_extra_callbacks(bot_user, bot_chat, app_container: Containe
     await bot_user.click(MenuCB(action="menu").pack())
     assert any("Главное меню" in text for text in _texts(bot_chat))
     await bot_user.send("🛠 Админ")
+    await bot_user.click(AdminCB(action="system").pack())
     await bot_user.click(AdminCB(action="exit").pack())
     await bot_user.send("нет")
     assert any(marker in text.lower() for text in _texts(bot_chat) for marker in ("отмен", "ладно", "отбой"))
@@ -856,6 +862,103 @@ async def test_ban_errors_and_admin_protection(bot_user, bot_chat, app_container
     user = await app_container.db.users.get(bot_user.user.id)
     assert user is not None and user.is_active
     assert await app_container.db.banned_users.get(bot_user.user.id) is None
+
+
+async def test_admin_logs_screen(bot_user, bot_chat, app_container: Container) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    log_path = app_container.settings.resolved_log_file
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    levels = ["info", "warning", "info", "error", "info", "warning", "info", "critical"]
+    lines = [
+        json.dumps(
+            {
+                "timestamp": f"2026-12-25T10:0{index}:00Z",
+                "level": level,
+                "logger": "bus_bot.test",
+                "event": f"log.event{index}",
+                "user_id": index,
+            },
+            ensure_ascii=False,
+        )
+        for index, level in enumerate(levels)
+    ]
+    log_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    await bot_user.send("🛠 Админ")
+    await bot_user.click(AdminCB(action="logs").pack())
+    first_text = bot_chat.messages[-1].text
+    assert first_text is not None
+    assert "Логи" in first_text
+    assert "стр. 1/2" in first_text
+    assert "Записей: 8" in first_text
+    assert "log.event7" in first_text
+    assert "CRITICAL" in first_text
+    assert "log.event0" not in first_text
+
+    await bot_user.click(LogsCB(action="page", level="all", page=1).pack())
+    second_text = bot_chat.messages[-1].text
+    assert second_text is not None
+    assert "стр. 2/2" in second_text
+    assert "log.event0" in second_text
+    assert "log.event1" in second_text
+
+    await bot_user.click(LogsCB(action="filter", level="error", page=0).pack())
+    error_text = bot_chat.messages[-1].text
+    assert error_text is not None
+    assert "ERROR" in error_text
+    assert "Записей: 1" in error_text
+    assert "log.event3" in error_text
+    assert "log.event7" not in error_text
+
+    await bot_user.click(LogsCB(action="filter", level="all", page=0).pack())
+    with log_path.open("a", encoding="utf-8") as handle:
+        handle.write(
+            json.dumps(
+                {
+                    "timestamp": "2026-12-25T10:09:00Z",
+                    "level": "info",
+                    "logger": "bus_bot.test",
+                    "event": "log.fresh",
+                },
+                ensure_ascii=False,
+            )
+            + "\n"
+        )
+    await bot_user.click(LogsCB(action="refresh", level="all", page=0).pack())
+    refreshed_text = bot_chat.messages[-1].text
+    assert refreshed_text is not None
+    assert "log.fresh" in refreshed_text
+    assert "Записей: 9" in refreshed_text
+
+
+async def test_admin_system_restart_confirmation(
+    bot_user,
+    bot_chat,
+    app_container: Container,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    await bot_user.send("🛠 Админ")
+    await bot_user.click(AdminCB(action="system").pack())
+    assert any("Система" in text for text in _texts(bot_chat))
+    await bot_user.click(AdminCB(action="restart").pack())
+    assert any("Перезагрузить бота" in text for text in _texts(bot_chat))
+    await bot_user.click(AdminCB(action="system").pack())
+    assert any("*Система*" in text or "Система" in text for text in _texts(bot_chat))
+
+    stopped = 0
+
+    async def fake_stop_polling(*args: object, **kwargs: object) -> None:
+        nonlocal stopped
+        stopped += 1
+
+    monkeypatch.setattr(app_container.dispatcher, "stop_polling", fake_stop_polling)
+    await bot_user.click(AdminCB(action="restart").pack())
+    await bot_user.click(ConfirmCB(flow="restart", action="yes").pack())
+    assert app_container.restart_event.is_set()
+    assert app_container.shutdown_event.is_set()
+    assert stopped == 1
+    assert any("Перезагрузка запущена" in text for text in _texts(bot_chat))
 
 
 async def test_admin_user_status_confirmations_and_notifications(
@@ -1180,6 +1283,7 @@ async def test_confirm_cancel(bot_user, bot_chat, app_container: Container) -> N
     await bot_user.send("cancel announcement")
     await bot_user.click(ConfirmCB(flow="announcement", action="no").pack())
     await bot_user.send("🛠 Админ")
+    await bot_user.click(AdminCB(action="system").pack())
     await bot_user.click(AdminCB(action="exit").pack())
     await bot_user.click(ConfirmCB(flow="exit", action="no").pack())
     assert await app_container.db.feedback.list_recent(10) == []

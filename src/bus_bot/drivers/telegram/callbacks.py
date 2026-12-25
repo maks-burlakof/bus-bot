@@ -63,6 +63,12 @@ class AdminUserCB(CallbackData, prefix="adminuser"):
     page: int = 0
 
 
+class LogsCB(CallbackData, prefix="logs"):
+    action: str
+    level: str = "all"
+    page: int = 0
+
+
 class AtlasCB(CallbackData, prefix="atlas"):
     action: str
     passenger_id: int = 0
