@@ -261,6 +261,8 @@ async def test_passenger_profile_and_track_autobook_use_cases(
     travel_date = clock.today() + timedelta(days=2)
     first = await db.tracks.create(profile.user_id, travel_date, "Витебск", "Минск", dt_time(4, 30), clock.now())
     second = await db.tracks.create(profile.user_id, travel_date, "Витебск", "Минск", dt_time(6, 0), clock.now())
+    assert (await toggle(profile.user_id, first.id, True)).result is AutoBookToggleResult.NEEDS_ACCOUNT
+    await _link_account(db, clock, profile.user_id)
     assert (await toggle(profile.user_id, first.id, True)).result is AutoBookToggleResult.ENABLED
     repeated = await toggle(profile.user_id, first.id, True)
     assert repeated.result is AutoBookToggleResult.ALREADY_ENABLED
@@ -556,3 +558,18 @@ async def test_admin_autobook_settings_disable_excess_tracks(
     first = await db.tracks.get(tracks[0].id)
     assert first is not None and not first.auto_book
     assert await use_case(999999, enabled=True, limit=1) is None
+
+
+async def test_track_autobook_needs_profile(db: SqliteDatabase, clock: FixedClock) -> None:
+    profile = await _create_user(db, clock, user_id=2010)
+    await _link_account(db, clock, profile.user_id)
+    track = await db.tracks.create(
+        profile.user_id,
+        clock.today() + timedelta(days=2),
+        "Витебск",
+        "Минск",
+        dt_time(4, 30),
+        clock.now(),
+    )
+    outcome = await SetTrackAutoBookUseCase(db, clock)(profile.user_id, track.id, True)
+    assert outcome.result is AutoBookToggleResult.NEEDS_PROFILE

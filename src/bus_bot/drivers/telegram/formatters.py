@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+from html import escape
 from typing import TYPE_CHECKING
 
 from bus_bot.domain.models import AutoBookOrder, Ride, TrackedRide
@@ -124,8 +125,6 @@ def format_track_notification(track: TrackedRide, *, auto_book: bool = False) ->
 
 
 def format_auto_book_success(order: AutoBookOrder) -> str:
-    from html import escape
-
     travel_date = format_date_long(order.travel_date) if order.travel_date else ""
     departure_time = order.departure_time.strftime("%H:%M") if order.departure_time else ""
     lines = [
@@ -144,8 +143,6 @@ def format_auto_book_success(order: AutoBookOrder) -> str:
 
 
 def format_auto_book_failure(track: TrackedRide, error: str) -> str:
-    from html import escape
-
     return (
         "⚠️ <b>Не удалось автоматически забронировать билет</b>\n"
         f"📆 {format_date_long(track.travel_date)}\n"

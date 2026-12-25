@@ -998,6 +998,10 @@ async def test_autobook_auth_and_passenger_flow(
     atlas_client.request_code_error = None
     await bot_user.send("8 (029) 123-45-67")
     assert any("Код отправлен" in text for text in _texts(bot_chat))
+    assert any("30 сек" in text for text in _texts(bot_chat))
+    assert atlas_client.phones_requested[-1] == "375291234567"
+    await bot_user.send("/resend")
+    assert len(atlas_client.phones_requested) >= 2
     assert atlas_client.phones_requested[-1] == "375291234567"
     atlas_client.verify_error = AtlasAuthError("bad code")
     await bot_user.send("0000")

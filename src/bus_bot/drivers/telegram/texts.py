@@ -294,13 +294,6 @@ STATIC_MESSAGES: dict[str, tuple[str, ...]] = {
     "autobook_cancel_not_found": ("Бронь не найдена.",),
     "autobook_cancel_not_booked": ("Эта бронь уже не активна.",),
     "autobook_cancelled_suffix": ("\n\n❌ Бронь отменена.",),
-    "autobook_back_menu": ("← Назад",),
-    "autobook_link_button": ("🔗 Привязать аккаунт",),
-    "autobook_relink_button": ("🔄 Перепривязать аккаунт",),
-    "autobook_passenger_button": ("👤 Указать пассажира",),
-    "autobook_passenger_edit_button": ("✏️ Изменить пассажира",),
-    "autobook_open_order": ("🚌 Открыть заказ",),
-    "autobook_cancel_button": ("❌ Отменить бронь",),
     "autobook_notice": ("\n\n🤖 Автобронирование включено — бот пытается забронировать билет.",),
     "admin_panel": ("🛠 *Администрирование*\nВыбери раздел.",),
     "search_hint": ("Введи маршрут одной строкой: `Витебск Минск завтра`",),
@@ -310,8 +303,9 @@ STATIC_MESSAGES: dict[str, tuple[str, ...]] = {
 }
 
 DYNAMIC_MESSAGES: dict[str, Callable[..., str]] = {
-    "autobook_code_sent": lambda phone, code_length: (
+    "autobook_code_sent": lambda phone, code_length, next_message=0: (
         f"Код отправлен на {phone}. Введи {code_length}-значный код из SMS.\nОтменить - /cancel"
+        + (f"\nПовторно запросить код можно через {next_message} сек. (/resend)" if next_message else "")
     ),
     "autobook_rate_limited": lambda seconds: (
         f"Atlasbus просит подождать {seconds} сек. перед повторной отправкой кода."
