@@ -4,11 +4,13 @@ import random
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import time, timedelta
+from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
 import structlog
 from aiogram import Dispatcher
+from aiogram.exceptions import TelegramAPIError
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.test import Blueprint, default_blueprint, detach_router
 
@@ -42,7 +44,11 @@ from bus_bot.drivers.telegram.keyboards import (
     CANCEL_BUTTON,
     MAIN_MENU_BUTTON,
 )
-from bus_bot.drivers.telegram.middleware import BannedUserMiddleware, ContextMiddleware
+from bus_bot.drivers.telegram.middleware import (
+    BannedUserMiddleware,
+    ContextMiddleware,
+    UserMessageCleanupMiddleware,
+)
 from bus_bot.drivers.telegram.router import build_root_router
 from bus_bot.drivers.telegram.routers import (
     access,
@@ -78,6 +84,7 @@ def bot_dispatcher() -> Dispatcher:
     dispatcher = Dispatcher(storage=MemoryStorage())
     dispatcher.update.outer_middleware(ContextMiddleware())
     dispatcher.message.outer_middleware(BannedUserMiddleware())
+    dispatcher.message.outer_middleware(UserMessageCleanupMiddleware())
     dispatcher.callback_query.outer_middleware(BannedUserMiddleware())
     dispatcher.include_router(build_root_router())
     return dispatcher
@@ -368,9 +375,11 @@ async def test_registration_flow(bot_user, bot_chat, anonymous_container: Contai
         now=anonymous_container.clock.now(),
     )
     await bot_user.send("/register")
+    assert not any(message.text == "/register" for message in bot_chat.messages)
     assert any("пригласительный код" in text for text in _texts(bot_chat))
 
     await bot_user.send("FLOWCODE123")
+    assert not any(message.text == "FLOWCODE123" for message in bot_chat.messages)
     texts = _texts(bot_chat)
     assert any("успешной регистрацией" in text for text in texts)
     assert any("А вот и список" in text for text in texts)
@@ -436,10 +445,13 @@ async def test_notify_flow(bot_user, bot_chat, app_container: Container) -> None
 async def test_start_existing_user(bot_user, bot_chat, app_container: Container) -> None:
     await _seed_user(app_container, bot_user, bot_chat)
     await bot_user.send("/start")
+    assert not any(message.text == "/start" for message in bot_chat.messages)
     texts = _texts(bot_chat)
     assert any("Главное меню" in text for text in texts)
     assert not any("А вот и список" in text for text in texts)
     assert not any("Я бот, который" in text for text in texts)
+    assert bot_chat.messages[-1].text is not None
+    assert "Главное меню" in bot_chat.messages[-1].text
 
 
 async def test_registration_invalid_code(bot_user, bot_chat, anonymous_container: Container) -> None:
@@ -516,7 +528,11 @@ async def test_notify_delete_flow(bot_user, bot_chat, app_container: Container) 
 async def test_feedback_flow(bot_user, bot_chat, app_container: Container) -> None:
     await _seed_user(app_container, bot_user, bot_chat)
     await bot_user.send("/feedback")
+    assert not any(message.text == "/feedback" for message in bot_chat.messages)
     await bot_user.send("Hello from the flow test")
+    assert not any(message.text == "Hello from the flow test" for message in bot_chat.messages)
+    assert bot_chat.messages[-1].text is not None
+    assert "Hello from the flow test" in bot_chat.messages[-1].text
     await bot_user.click(ConfirmCB(flow="feedback", action="yes").pack())
     assert any("Готово" in text for text in _texts(bot_chat))
 
@@ -561,7 +577,10 @@ async def test_menu_actions_edit_message_in_place(
 async def test_fallback_natural_language(bot_user, bot_chat, app_container: Container) -> None:
     await _seed_user(app_container, bot_user, bot_chat)
     await bot_user.send("Витебск Минск завтра")
+    assert not any(message.text == "Витебск Минск завтра" for message in bot_chat.messages)
     assert any("Витебск → Минск" in text for text in _texts(bot_chat))
+    assert bot_chat.messages[-1].text is not None
+    assert "Витебск → Минск" in bot_chat.messages[-1].text
 
 
 async def test_admin_flow(bot_user, bot_chat, app_container: Container) -> None:
@@ -698,7 +717,9 @@ async def test_admin_extra_callbacks(bot_user, bot_chat, app_container: Containe
     await bot_user.send("/admin")
     await bot_user.click(AdminCB(action="announcement").pack())
     await bot_user.send("Текст объявления")
+    assert not any(message.text == "Текст объявления" for message in bot_chat.messages)
     await bot_user.send("Отправить")
+    assert not any(message.text == "Отправить" for message in bot_chat.messages)
     assert any("Объявление отправлено" in text for text in _texts(bot_chat))
     await bot_user.click(MenuCB(action="admin").pack())
     await bot_user.click(MenuCB(action="menu").pack())
@@ -713,10 +734,16 @@ async def test_ban_errors_and_admin_protection(bot_user, bot_chat, app_container
     await _seed_user(app_container, bot_user, bot_chat)
     await bot_user.send("/ban")
     await bot_user.send("не число")
+    assert not any(message.text == "не число" for message in bot_chat.messages)
     assert any("целое число" in text for text in _texts(bot_chat))
+    assert bot_chat.messages[-1].text is not None
+    assert "целое число" in bot_chat.messages[-1].text
     await bot_user.send("/ban")
     await bot_user.send(str(bot_user.user.id))
+    assert not any(message.text == str(bot_user.user.id) for message in bot_chat.messages)
     assert any("броня" in text for text in _texts(bot_chat))
+    assert bot_chat.messages[-1].text is not None
+    assert "броня" in bot_chat.messages[-1].text
 
 
 async def test_menu_reply_buttons(bot_user, bot_chat, app_container: Container) -> None:
@@ -724,7 +751,10 @@ async def test_menu_reply_buttons(bot_user, bot_chat, app_container: Container) 
     await bot_user.send("/start")
     before = len(_texts(bot_chat))
     await bot_user.send(MAIN_MENU_BUTTON)
+    assert not any(message.text == MAIN_MENU_BUTTON for message in bot_chat.messages)
     assert any("Главное меню" in text for text in _texts(bot_chat)[before:])
+    assert bot_chat.messages[-1].text is not None
+    assert "Главное меню" in bot_chat.messages[-1].text
     await bot_user.send("⚙️ Ещё")
     assert any("Ещё" in text for text in _texts(bot_chat))
     await bot_user.send("⭐ Избранное")
@@ -1024,8 +1054,12 @@ async def test_autobook_auth_and_passenger_flow(
     await bot_user.click(AtlasCB(action="setup").pack())
     assert any("Шаг 1 из 2" in text and "номер телефона" in text for text in _texts(bot_chat))
     await bot_user.send("123")
+    assert not any(message.text == "123" for message in bot_chat.messages)
     assert any("Не похоже" in text for text in _texts(bot_chat))
+    assert bot_chat.messages[-1].text is not None
+    assert "Не похоже" in bot_chat.messages[-1].text
     await bot_user.send("8 (029) 123-45-67")
+    assert not any(message.text == "8 (029) 123-45-67" for message in bot_chat.messages)
     assert any(
         "reCAPTCHA" in text and "Открыть Atlasbus" in text and "+375291234567" in text for text in _texts(bot_chat)
     )
@@ -1047,12 +1081,51 @@ async def test_autobook_auth_and_passenger_flow(
 
     assert any("Шаг 2 из 2" in text for text in _texts(bot_chat))
     await bot_user.send(" максим бурлаков ")
+    assert not any(message.text == " максим бурлаков " for message in bot_chat.messages)
     assert any("Пассажир сохранён" in text for text in _texts(bot_chat))
     assert any("Автобронирование настроено" in text for text in _texts(bot_chat))
+    assert bot_chat.messages[-1].text is not None
+    assert "Автобронирование настроено" in bot_chat.messages[-1].text
     profile = await app_container.db.passenger_profiles.get(bot_user.user.id)
     assert profile is not None
     assert profile.first_name == "максим"
     assert profile.last_name == "бурлаков"
+
+
+async def test_user_input_delete_failure_falls_back_to_new_bot_message(
+    bot_user,
+    bot_chat,
+    app_container: Container,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    await app_container.db.users.set_auto_book(
+        bot_user.user.id,
+        enabled=True,
+        limit=3,
+        now=app_container.clock.now(),
+    )
+    await bot_user.send("/menu")
+    await bot_user.click(MenuCB(action="autobook").pack())
+    await bot_user.click(AtlasCB(action="setup").pack())
+    assert bot_chat.messages[-1].text is not None
+    assert "номер телефона" in bot_chat.messages[-1].text
+    message_count = len(bot_chat.messages)
+
+    async def fail_delete(*args: object, **kwargs: object) -> None:
+        raise TelegramAPIError(
+            method=SimpleNamespace(),  # type: ignore[arg-type]
+            message="Bad Request: message can't be deleted",
+        )
+
+    monkeypatch.setattr(app_container.bot, "delete_message", fail_delete)
+    await bot_user.send("123")
+    assert any(message.text == "123" for message in bot_chat.messages)
+    assert len(bot_chat.messages) == message_count + 2
+    assert bot_chat.messages[-2].text == "123"
+    assert bot_chat.messages[-1].text is not None
+    assert "Не похоже" in bot_chat.messages[-1].text
+    assert bot_chat.messages[-1].message_id != bot_chat.messages[-2].message_id
 
 
 async def test_autobook_setup_resumes_and_can_be_cancelled(

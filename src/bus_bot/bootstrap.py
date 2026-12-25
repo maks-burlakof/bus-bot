@@ -18,7 +18,11 @@ from bus_bot.adapters.security import FernetTokenCipher
 from bus_bot.adapters.telegram.notifier import AiogramNotifier
 from bus_bot.config.settings import Settings
 from bus_bot.domain.models import SystemStateKey
-from bus_bot.drivers.telegram.middleware import BannedUserMiddleware, ContextMiddleware
+from bus_bot.drivers.telegram.middleware import (
+    BannedUserMiddleware,
+    ContextMiddleware,
+    UserMessageCleanupMiddleware,
+)
 from bus_bot.drivers.telegram.texts import MessageCatalog
 from bus_bot.ports.atlas import AtlasClient
 from bus_bot.ports.database import Database
@@ -350,6 +354,7 @@ async def build_container(settings: Settings) -> Container:
     dispatcher["container"] = container
     dispatcher.update.outer_middleware(ContextMiddleware())
     dispatcher.message.outer_middleware(BannedUserMiddleware())
+    dispatcher.message.outer_middleware(UserMessageCleanupMiddleware())
     dispatcher.callback_query.outer_middleware(BannedUserMiddleware())
 
     @dispatcher.errors()

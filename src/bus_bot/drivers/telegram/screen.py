@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import contextlib
+from contextvars import ContextVar, Token
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from aiogram import Bot
@@ -17,6 +19,28 @@ ScreenTarget = Message | CallbackQuery
 TEXT_LIMIT = 4000
 SCREEN_CHAT_KEY = "_screen_chat_id"
 SCREEN_MESSAGE_KEY = "_screen_message_id"
+
+
+@dataclass(slots=True)
+class _ReplyTurn:
+    force_new: bool
+
+
+_REPLY_TURN: ContextVar[_ReplyTurn | None] = ContextVar("telegram_reply_turn", default=None)
+
+
+def start_user_turn(*, deleted: bool) -> Token[_ReplyTurn | None]:
+    """Remember whether the user's incoming message was removed.
+
+    When it could not be deleted, the next screen render has to send a new
+    message instead of editing the old one, so the bot's message stays last.
+    """
+
+    return _REPLY_TURN.set(_ReplyTurn(force_new=not deleted))
+
+
+def reset_user_turn(token: Token[_ReplyTurn | None]) -> None:
+    _REPLY_TURN.reset(token)
 
 
 def callback_message(callback: CallbackQuery) -> Message | None:
@@ -69,7 +93,12 @@ class Screen:
         parse_mode: str | None = "Markdown",
         disable_web_page_preview: bool = False,
     ) -> None:
-        if self.message_id is not None and len(text) <= TEXT_LIMIT:
+        force_new = False
+        turn = _REPLY_TURN.get()
+        if turn is not None and turn.force_new:
+            turn.force_new = False
+            force_new = True
+        if self.message_id is not None and not force_new and len(text) <= TEXT_LIMIT:
             try:
                 await self.bot.edit_message_text(
                     chat_id=self.chat_id,

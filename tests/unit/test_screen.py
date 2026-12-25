@@ -6,7 +6,12 @@ from typing import Any
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.types import InlineKeyboardMarkup
 
-from bus_bot.drivers.telegram.screen import Screen, split_text
+from bus_bot.drivers.telegram.screen import (
+    Screen,
+    reset_user_turn,
+    split_text,
+    start_user_turn,
+)
 
 
 class FakeBot:
@@ -48,6 +53,37 @@ async def test_screen_edits_message_in_place() -> None:
     assert bot.deletes == []
     assert bot.sends == []
     assert screen.message_id == 5
+
+
+async def test_screen_edits_after_successful_user_message_cleanup() -> None:
+    bot = FakeBot()
+    screen = Screen(bot, 10, 5)  # type: ignore[arg-type]
+    token = start_user_turn(deleted=True)
+    try:
+        await screen.show("updated")
+    finally:
+        reset_user_turn(token)
+    assert len(bot.edits) == 1
+    assert bot.edits[0]["text"] == "updated"
+    assert bot.deletes == []
+    assert bot.sends == []
+
+
+async def test_screen_replaces_after_failed_user_message_cleanup() -> None:
+    bot = FakeBot()
+    screen = Screen(bot, 10, 5)  # type: ignore[arg-type]
+    token = start_user_turn(deleted=False)
+    try:
+        await screen.show("first")
+        await screen.show("second")
+    finally:
+        reset_user_turn(token)
+    assert bot.deletes == [(10, 5)]
+    assert len(bot.sends) == 1
+    assert bot.sends[0][1]["text"] == "first"
+    assert len(bot.edits) == 1
+    assert bot.edits[0]["message_id"] == bot.sends[0][0]
+    assert bot.edits[0]["text"] == "second"
 
 
 async def test_screen_not_modified_is_noop() -> None:
