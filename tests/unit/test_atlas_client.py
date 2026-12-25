@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import date
 from typing import Any
@@ -8,6 +9,7 @@ import aiohttp
 import pytest
 
 from bus_bot.adapters.atlas.client import AtlasApiClient
+from bus_bot.domain.constants import ATLAS_APP_SALT
 from bus_bot.domain.errors import (
     AtlasAuthError,
     AtlasError,
@@ -76,17 +78,26 @@ async def test_request_code_payload_and_headers() -> None:
     method, url, kwargs = session.calls[0]
     assert method == "POST"
     assert url == f"{BASE}/api/auth/code"
+    assert kwargs["params"] == {"operatorId": ""}
     body = kwargs["json"]
     assert body["phoneNumber"] == "375291234567"
     assert body["captchaToken"] == ""
     assert body["useFirebase"] is False
     assert body["ts"].endswith("+03:00")
-    assert len(body["s"]) == 40
+    expected_signature = hashlib.md5(  # noqa: S324 - Atlasbus web protocol requires MD5
+        f"375291234567:{body['ts']}:{ATLAS_APP_SALT}:2.72.0".encode()
+    ).hexdigest()
+    assert body["s"] == expected_signature
     headers = kwargs["headers"]
+    assert headers["Accept"] == "application/json, text/plain, */*"
+    assert headers["User-Agent"].startswith("Mozilla/5.0")
+    assert "Accept-Language" in headers
     assert headers["X-Application-Source"] == "web"
     assert headers["X-Application-Version"] == "2.72.0"
     assert headers["X-SAAS-Partner-Id"] == "atlas"
     assert headers["Origin"] == BASE
+    assert headers["Referer"] == f"{BASE}/login"
+    assert headers["Sec-Fetch-Site"] == "same-origin"
 
 
 async def test_rate_limit_and_auth_errors() -> None:

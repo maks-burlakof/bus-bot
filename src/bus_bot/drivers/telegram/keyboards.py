@@ -484,11 +484,17 @@ def autobook_cancel_keyboard() -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
-def autobook_code_keyboard() -> InlineKeyboardMarkup:
+def autobook_code_keyboard(login_url: str) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.row(
         InlineKeyboardButton(
-            text="📨 Отправить ещё раз",
+            text="🌐 Открыть Atlasbus",
+            url=login_url,
+        )
+    )
+    builder.row(
+        InlineKeyboardButton(
+            text="❓ Код не пришёл",
             callback_data=AtlasCB(action="resend").pack(),
         )
     )
