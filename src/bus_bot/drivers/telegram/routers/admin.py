@@ -1,16 +1,18 @@
 from __future__ import annotations
 
 import contextlib
+from html import escape
 from typing import TYPE_CHECKING
 
 import structlog
 from aiogram import F, Router
 from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, FSInputFile, Message
+from aiogram.types import CallbackQuery, FSInputFile, InlineKeyboardMarkup, Message
 
-from bus_bot.domain.models import SystemStateKey
-from bus_bot.drivers.telegram.callbacks import AdminCB
+from bus_bot.domain.constants import MAX_AUTO_BOOK_TRACK_LIMIT
+from bus_bot.domain.models import SystemStateKey, User
+from bus_bot.drivers.telegram.callbacks import AdminCB, AutoBookCB
 from bus_bot.drivers.telegram.filters import AdminFilter
 from bus_bot.drivers.telegram.formatters import format_log_filename
 from bus_bot.drivers.telegram.helpers import (
@@ -28,17 +30,59 @@ from bus_bot.drivers.telegram.helpers import (
 from bus_bot.drivers.telegram.keyboards import (
     access_request_keyboard,
     admin_keyboard,
+    autobook_keyboard,
     confirm_keyboard,
     system_keyboard,
 )
 from bus_bot.drivers.telegram.routers.track import run_test_track
-from bus_bot.drivers.telegram.states import AnnouncementStates, BanStates, ExitStates
+from bus_bot.drivers.telegram.states import AnnouncementStates, AutoBookStates, BanStates, ExitStates
 
 if TYPE_CHECKING:
     from bus_bot.bootstrap import Container
 
 logger = structlog.get_logger(__name__)
 router = Router(name="admin")
+
+
+def _autobook_card(user: User, container: Container) -> tuple[str, InlineKeyboardMarkup]:
+    text = container.catalog.dynamic("autobook_card")(
+        escape(user.display_name),
+        user.user_id,
+        user.auto_book_enabled,
+        user.auto_book_track_limit,
+        MAX_AUTO_BOOK_TRACK_LIMIT,
+    )
+    return text, autobook_keyboard(user)
+
+
+async def _show_autobook_user(
+    target: Message | CallbackQuery,
+    container: Container,
+    user: User,
+) -> None:
+    text, keyboard = _autobook_card(user, container)
+    if isinstance(target, CallbackQuery):
+        await safe_edit_callback(target, text, keyboard, parse_mode="HTML")
+    else:
+        await target.answer(text, reply_markup=keyboard, parse_mode="HTML")
+
+
+async def _autobook_start(
+    target: Message | CallbackQuery,
+    container: Container,
+    state: FSMContext,
+) -> None:
+    chat_id = (
+        target.chat.id
+        if isinstance(target, Message)
+        else (target.message.chat.id if target.message else target.from_user.id)
+    )
+    await container.bot.send_message(
+        chat_id,
+        container.catalog.get("autobook_request"),
+        parse_mode="Markdown",
+    )
+    await state.set_state(AutoBookStates.waiting_for_user_id)
 
 
 async def show_admin_panel(target: Message | CallbackQuery, container: Container) -> None:
@@ -275,6 +319,24 @@ async def ban_command(message: Message, state: FSMContext, container: Container)
     await _ban_start(message, container, state)
 
 
+@router.message(Command("autobook"), AdminFilter())
+async def autobook_command(message: Message, state: FSMContext, container: Container) -> None:
+    parts = (message.text or "").split()
+    if len(parts) > 1:
+        try:
+            user_id = int(parts[1])
+        except ValueError:
+            await message.answer(container.catalog.get("incorrect_int"))
+            return
+        user = await container.get_user(user_id)
+        if user is None:
+            await message.answer(container.catalog.get("autobook_user_not_found"))
+            return
+        await _show_autobook_user(message, container, user)
+        return
+    await _autobook_start(message, container, state)
+
+
 @router.message(Command("exit"), AdminFilter())
 async def exit_command(message: Message, state: FSMContext, container: Container) -> None:
     await _exit_start(message, container, state)
@@ -307,6 +369,25 @@ async def ban_user_id(message: Message, state: FSMContext, container: Container)
             await state.clear()
             return
     await message.answer(container.catalog.get("no_records"))
+
+
+@router.message(StateFilter(AutoBookStates.waiting_for_user_id), F.text)
+async def autobook_user_id(message: Message, state: FSMContext, container: Container) -> None:
+    if message.text == "/cancel":
+        await state.clear()
+        await message.answer(container.catalog.get("cancel"), disable_notification=True)
+        return
+    try:
+        user_id = int((message.text or "").strip())
+    except ValueError:
+        await message.answer(container.catalog.get("incorrect_int"))
+        return
+    user = await container.get_user(user_id)
+    if user is None:
+        await message.answer(container.catalog.get("autobook_user_not_found"))
+        return
+    await state.clear()
+    await _show_autobook_user(message, container, user)
 
 
 @router.message(StateFilter(AnnouncementStates.waiting_for_text), F.text)
@@ -370,6 +451,10 @@ async def admin_callback(
         await callback.answer()
         await _ban_start(callback, container, state)
         return
+    if action == "autobook":
+        await callback.answer()
+        await _autobook_start(callback, container, state)
+        return
     if action == "access":
         await callback.answer()
         await _show_access_requests(callback, container)
@@ -428,3 +513,48 @@ async def admin_callback(
         await send_main_menu(callback, container, edit=True)
         return
     await callback.answer(container.catalog.get("no_records"))
+
+
+@router.callback_query(AutoBookCB.filter())
+async def autobook_callback(
+    callback: CallbackQuery,
+    callback_data: AutoBookCB,
+    container: Container,
+) -> None:
+    if not await ensure_admin_callback(callback, container):
+        return
+    user = await container.get_user(callback_data.user_id)
+    if user is None:
+        await callback.answer(container.catalog.get("autobook_user_not_found"), show_alert=True)
+        return
+    action = callback_data.action
+    if action == "back":
+        await callback.answer()
+        await show_admin_panel(callback, container)
+        return
+    if action == "toggle":
+        updated = await container.set_autobook_settings(
+            user.user_id,
+            enabled=not user.auto_book_enabled,
+            limit=user.auto_book_track_limit,
+        )
+        if updated is not None:
+            user = updated
+    elif action == "limit":
+        new_limit = min(
+            MAX_AUTO_BOOK_TRACK_LIMIT,
+            max(0, user.auto_book_track_limit + callback_data.value),
+        )
+        if new_limit != user.auto_book_track_limit:
+            updated = await container.set_autobook_settings(
+                user.user_id,
+                enabled=user.auto_book_enabled,
+                limit=new_limit,
+            )
+            if updated is not None:
+                user = updated
+    else:
+        await callback.answer()
+        return
+    await callback.answer(container.catalog.get("updated"))
+    await _show_autobook_user(callback, container, user)

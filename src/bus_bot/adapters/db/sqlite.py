@@ -31,7 +31,8 @@ from bus_bot.domain.models import (
 
 _USER_COLUMNS = (
     "user_id, chat_id, username, first_name, last_name, language_code, "
-    "is_active, role, timezone, created_at, updated_at, last_seen_at"
+    "is_active, role, timezone, created_at, updated_at, last_seen_at, "
+    "auto_book_enabled, auto_book_track_limit"
 )
 _NOTIFY_COLUMNS = "id, user_id, travel_date, status, created_at, notified_at"
 _TRACK_COLUMNS = (
@@ -242,6 +243,8 @@ def _user_from_row(row: aiosqlite.Row) -> User:
         created_at=_dt(row["created_at"]),
         updated_at=_dt(row["updated_at"]),
         last_seen_at=_dt(row["last_seen_at"]) if row["last_seen_at"] else None,
+        auto_book_enabled=_bool(int(row["auto_book_enabled"])),
+        auto_book_track_limit=int(row["auto_book_track_limit"]),
     )
 
 
@@ -259,6 +262,8 @@ def _user_from_prefixed(row: aiosqlite.Row, prefix: str) -> User:
         created_at=_dt(row[f"{prefix}created_at"]),
         updated_at=_dt(row[f"{prefix}updated_at"]),
         last_seen_at=_dt(row[f"{prefix}last_seen_at"]) if row[f"{prefix}last_seen_at"] else None,
+        auto_book_enabled=_bool(int(row[f"{prefix}auto_book_enabled"])),
+        auto_book_track_limit=int(row[f"{prefix}auto_book_track_limit"]),
     )
 
 
@@ -460,6 +465,20 @@ class SqliteUserRepository:
         await self._db.execute(
             "UPDATE users SET is_active = ?, updated_at = ? WHERE user_id = ?",
             (1 if active else 0, _iso(now), user_id),
+        )
+        return await self.get(user_id)
+
+    async def set_auto_book(
+        self,
+        user_id: int,
+        *,
+        enabled: bool,
+        limit: int,
+        now: datetime,
+    ) -> User | None:
+        await self._db.execute(
+            "UPDATE users SET auto_book_enabled = ?, auto_book_track_limit = ?, updated_at = ? WHERE user_id = ?",
+            (1 if enabled else 0, limit, _iso(now), user_id),
         )
         return await self.get(user_id)
 
@@ -686,7 +705,9 @@ class SqliteNotifyRepository:
             "u.first_name AS u_first_name, u.last_name AS u_last_name, "
             "u.language_code AS u_language_code, u.is_active AS u_is_active, u.role AS u_role, "
             "u.timezone AS u_timezone, u.created_at AS u_created_at, u.updated_at AS u_updated_at, "
-            "u.last_seen_at AS u_last_seen_at "
+            "u.last_seen_at AS u_last_seen_at, "
+            "u.auto_book_enabled AS u_auto_book_enabled, "
+            "u.auto_book_track_limit AS u_auto_book_track_limit "
             "FROM notify_subscriptions n JOIN users u ON u.user_id = n.user_id "
             "WHERE n.status = 'active' AND n.travel_date <= ? AND u.is_active = 1 "
             "ORDER BY n.travel_date, n.id",
@@ -738,7 +759,9 @@ class SqliteTrackRepository:
             "u.first_name AS u_first_name, u.last_name AS u_last_name, "
             "u.language_code AS u_language_code, u.is_active AS u_is_active, u.role AS u_role, "
             "u.timezone AS u_timezone, u.created_at AS u_created_at, u.updated_at AS u_updated_at, "
-            "u.last_seen_at AS u_last_seen_at "
+            "u.last_seen_at AS u_last_seen_at, "
+            "u.auto_book_enabled AS u_auto_book_enabled, "
+            "u.auto_book_track_limit AS u_auto_book_track_limit "
             "FROM tracked_rides t JOIN users u ON u.user_id = t.user_id "
             "WHERE t.status = 'active' AND u.is_active = 1 "
             "ORDER BY t.travel_date, t.departure_time, t.id"

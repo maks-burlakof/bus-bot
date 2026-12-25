@@ -48,6 +48,15 @@ class UserRepository(Protocol):
 
     async def set_active(self, user_id: int, active: bool, now: datetime) -> User | None: ...
 
+    async def set_auto_book(
+        self,
+        user_id: int,
+        *,
+        enabled: bool,
+        limit: int,
+        now: datetime,
+    ) -> User | None: ...
+
     async def count(self) -> int: ...
 
 

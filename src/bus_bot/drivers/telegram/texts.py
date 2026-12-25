@@ -102,6 +102,7 @@ STATIC_MESSAGES: dict[str, tuple[str, ...]] = {
         "/db [-full, -f] - Содержимое БД\n"
         "/users - Список юзеров\n"
         "/ban - Забанить юзера\n"
+        "/autobook - Автобронирование пользователя\n"
         "/access_requests - Заявки на доступ\n"
         "🔔 /announcement - Объявление\n"
         "📃 /logs [-clear] - Отправить файл логов\n"
@@ -187,6 +188,10 @@ STATIC_MESSAGES: dict[str, tuple[str, ...]] = {
     "announcement_sent": ("Объявление отправлено всем пользователям",),
     "announcement_users": ("*🔔 Объявление:*\n%s",),
     "ban_user_request": ("Отправьте *id пользователя*, которого хотите заблокировать.\nОтменить - /cancel",),
+    "autobook_request": (
+        "Отправьте *id пользователя*, которому нужно настроить автобронирование.\nОтменить - /cancel",
+    ),
+    "autobook_user_not_found": ("Пользователь не найден.",),
     "ban_user_banned": ("Нашел этого человечка %s! В бан его!",),
     "ban_admin_protected": ("Ага, конечно. Админа забанить нельзя — у него броня 😎",),
     "exit_confirm": (
@@ -272,6 +277,12 @@ STATIC_MESSAGES: dict[str, tuple[str, ...]] = {
 }
 
 DYNAMIC_MESSAGES: dict[str, Callable[..., str]] = {
+    "autobook_card": lambda name, user_id, enabled, limit, max_limit: (
+        "<b>🤖 Автобронирование</b>\n\n"
+        f"Пользователь: {name} (<code>{user_id}</code>)\n"
+        f"Доступ: {'✅ включён' if enabled else '⛔ выключен'}\n"
+        f"Лимит треков с автобронированием: {limit} (макс. {max_limit})"
+    ),
     "statistics": lambda users_num, notify_num, track_num, pivo_num: (
         "*Статистика:*\n"
         + "👨‍🦳 {} {}\n".format(users_num, plural(users_num, "пользователь,пользователя,пользователей"))

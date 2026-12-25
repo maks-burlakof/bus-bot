@@ -20,6 +20,7 @@ from bus_bot.domain.models import TelegramProfile, UserRole
 from bus_bot.drivers.telegram.callbacks import (
     AccessCB,
     AdminCB,
+    AutoBookCB,
     CalendarCB,
     CityCB,
     ConfirmCB,
@@ -580,6 +581,49 @@ async def test_admin_commands(bot_user, bot_chat, app_container: Container) -> N
     user = await app_container.db.users.get(victim.user_id)
     assert user is not None and not user.is_active
     assert await app_container.db.banned_users.get(victim.user_id) is not None
+
+
+async def test_admin_autobook_settings(bot_user, bot_chat, app_container: Container) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    victim = make_profile(user_id=777778, username="victim")
+    await app_container.db.users.create(
+        victim,
+        role=UserRole.USER,
+        timezone="Europe/Minsk",
+        now=app_container.clock.now(),
+    )
+    await bot_user.send("/admin")
+    await bot_user.click(AdminCB(action="autobook").pack())
+    assert any("настроить автобронирование" in text for text in _texts(bot_chat))
+    await bot_user.send(str(victim.user_id))
+    assert any("Автобронирование" in text for text in _texts(bot_chat))
+    user = await app_container.db.users.get(victim.user_id)
+    assert user is not None and not user.auto_book_enabled and user.auto_book_track_limit == 3
+
+    await bot_user.click(AutoBookCB(action="toggle", user_id=victim.user_id).pack())
+    user = await app_container.db.users.get(victim.user_id)
+    assert user is not None and user.auto_book_enabled and user.auto_book_track_limit == 3
+    await bot_user.click(AutoBookCB(action="limit", user_id=victim.user_id, value=1).pack())
+    user = await app_container.db.users.get(victim.user_id)
+    assert user is not None and user.auto_book_track_limit == 4
+    await bot_user.click(AutoBookCB(action="limit", user_id=victim.user_id, value=-1).pack())
+    user = await app_container.db.users.get(victim.user_id)
+    assert user is not None and user.auto_book_track_limit == 3
+    for _ in range(3):
+        await bot_user.click(AutoBookCB(action="limit", user_id=victim.user_id, value=-1).pack())
+    user = await app_container.db.users.get(victim.user_id)
+    assert user is not None and user.auto_book_track_limit == 0
+    await bot_user.click(AutoBookCB(action="limit", user_id=victim.user_id, value=-1).pack())
+    user = await app_container.db.users.get(victim.user_id)
+    assert user is not None and user.auto_book_track_limit == 0
+    await bot_user.click(AutoBookCB(action="limit", user_id=victim.user_id, value=1).pack())
+    user = await app_container.db.users.get(victim.user_id)
+    assert user is not None and user.auto_book_track_limit == 1
+
+    await bot_user.send(f"/autobook {victim.user_id}")
+    assert any("Лимит треков" in text for text in _texts(bot_chat))
+    await bot_user.click(AutoBookCB(action="back", user_id=victim.user_id).pack())
+    assert any("Администрирование" in text for text in _texts(bot_chat))
 
 
 async def test_admin_extra_callbacks(bot_user, bot_chat, app_container: Container) -> None:
