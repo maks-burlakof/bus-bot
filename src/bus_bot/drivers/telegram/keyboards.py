@@ -106,7 +106,14 @@ def main_menu_keyboard(is_admin: bool, auto_book_enabled: bool = False) -> Inlin
     builder.button(text="⚙️ Ещё", callback_data=MenuCB(action="more"))
     if is_admin:
         builder.button(text="🛠 Админ", callback_data=MenuCB(action="admin"))
-    builder.adjust(2, 2, 1, 1, 1)
+    if auto_book_enabled and is_admin:
+        builder.adjust(2, 2, 2, 1)
+    elif auto_book_enabled:
+        builder.adjust(2, 2, 2)
+    elif is_admin:
+        builder.adjust(2, 2, 1, 1)
+    else:
+        builder.adjust(2, 2, 1)
     return builder.as_markup()
 
 
