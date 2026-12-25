@@ -17,14 +17,6 @@ class AnnouncementStates(StatesGroup):
     waiting_for_confirmation = State()
 
 
-class BanStates(StatesGroup):
-    waiting_for_user_id = State()
-
-
-class AutoBookStates(StatesGroup):
-    waiting_for_user_id = State()
-
-
 class AtlasAuthStates(StatesGroup):
     waiting_phone = State()
     waiting_code = State()

@@ -4,7 +4,7 @@ from dataclasses import replace
 from datetime import time, timedelta
 
 from bus_bot.adapters.db.sqlite import SqliteDatabase
-from bus_bot.domain.constants import MAX_TRACKED_RIDES
+from bus_bot.domain.constants import DEFAULT_TRACK_LIMIT
 from bus_bot.domain.models import TelegramProfile, TrackStatus, UserRole
 from bus_bot.use_cases.tracking import (
     AddTrackedRideUseCase,
@@ -29,7 +29,7 @@ async def test_prepare_track_limit(
     clock: FixedClock,
     user: TelegramProfile,
 ) -> None:
-    for offset in range(MAX_TRACKED_RIDES):
+    for offset in range(DEFAULT_TRACK_LIMIT):
         await db.tracks.create(
             user.user_id,
             clock.today() + timedelta(days=offset + 1),
@@ -40,6 +40,7 @@ async def test_prepare_track_limit(
         )
     outcome = await PrepareTrackSelectionUseCase(db, clock)(user.user_id)
     assert outcome.result is PrepareTrackResult.LIMIT_EXCEEDED
+    assert outcome.limit == DEFAULT_TRACK_LIMIT
 
 
 async def test_add_track_flow(

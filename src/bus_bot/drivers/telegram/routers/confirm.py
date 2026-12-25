@@ -8,8 +8,14 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup
 
 from bus_bot.domain.models import UserRole
 from bus_bot.drivers.telegram.callbacks import ConfirmCB
+from bus_bot.drivers.telegram.helpers import ensure_admin_callback
 from bus_bot.drivers.telegram.keyboards import back_keyboard
-from bus_bot.drivers.telegram.routers.admin import complete_announcement, complete_exit
+from bus_bot.drivers.telegram.routers.admin import (
+    complete_announcement,
+    complete_exit,
+    execute_user_status_action,
+    render_user_settings_screen,
+)
 from bus_bot.drivers.telegram.routers.start import complete_feedback
 from bus_bot.drivers.telegram.screen import screen_for
 
@@ -36,6 +42,36 @@ async def confirm_callback(
 ) -> None:
     flow = callback_data.flow
     screen = screen_for(callback, container)
+    if flow.startswith("user_"):
+        if not await ensure_admin_callback(callback, container):
+            return
+        await state.clear()
+        if callback_data.action == "no":
+            await callback.answer(container.catalog.get("cancel"))
+            await render_user_settings_screen(
+                screen,
+                container,
+                callback_data.user_id,
+                page=callback_data.page,
+            )
+            return
+        error = await execute_user_status_action(
+            container,
+            flow=flow,
+            user_id=callback_data.user_id,
+            admin_id=callback.from_user.id,
+        )
+        if error is not None:
+            await callback.answer(error, show_alert=True)
+        else:
+            await callback.answer(container.catalog.get("updated"))
+        await render_user_settings_screen(
+            screen,
+            container,
+            callback_data.user_id,
+            page=callback_data.page,
+        )
+        return
     if callback_data.action == "no":
         await state.clear()
         await callback.answer(container.catalog.get("cancel"))

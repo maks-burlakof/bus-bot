@@ -3,7 +3,7 @@ from datetime import date, datetime, time, timedelta
 from enum import StrEnum
 from time import perf_counter
 
-from bus_bot.domain.constants import MAX_TRACK_HISTORY, MAX_TRACKED_RIDES
+from bus_bot.domain.constants import DEFAULT_TRACK_LIMIT, MAX_TRACK_HISTORY
 from bus_bot.domain.models import Ride, TrackedRide, TrackedRideView, TrackStatus, User
 from bus_bot.ports.clock import Clock
 from bus_bot.ports.database import Database
@@ -19,6 +19,7 @@ class PrepareTrackResult(StrEnum):
 class PrepareTrackOutcome:
     result: PrepareTrackResult
     recent: list[TrackedRide]
+    limit: int = DEFAULT_TRACK_LIMIT
 
 
 class PrepareTrackSelectionUseCase:
@@ -27,13 +28,15 @@ class PrepareTrackSelectionUseCase:
         self._clock = clock
 
     async def __call__(self, user_id: int) -> PrepareTrackOutcome:
+        user = await self._db.users.get(user_id)
+        limit = user.track_limit if user is not None else DEFAULT_TRACK_LIMIT
         active = await self._db.tracks.list_active(user_id)
-        if len(active) >= MAX_TRACKED_RIDES:
-            return PrepareTrackOutcome(PrepareTrackResult.LIMIT_EXCEEDED, [])
+        if len(active) >= limit:
+            return PrepareTrackOutcome(PrepareTrackResult.LIMIT_EXCEEDED, [], limit=limit)
         today = self._clock.today()
         await self._db.tracks.cleanup_inactive(user_id, today, MAX_TRACK_HISTORY)
         recent = await self._db.tracks.list_recent_inactive(user_id, today, MAX_TRACK_HISTORY)
-        return PrepareTrackOutcome(PrepareTrackResult.READY, recent)
+        return PrepareTrackOutcome(PrepareTrackResult.READY, recent, limit=limit)
 
 
 class AddTrackResult(StrEnum):
@@ -47,6 +50,7 @@ class AddTrackResult(StrEnum):
 class AddTrackOutcome:
     result: AddTrackResult
     track: TrackedRide | None = None
+    limit: int = DEFAULT_TRACK_LIMIT
 
 
 class AddTrackedRideUseCase:
@@ -65,11 +69,13 @@ class AddTrackedRideUseCase:
     ) -> AddTrackOutcome:
         now = self._clock.now()
         async with self._db.transaction():
+            user = await self._db.users.get(user_id)
+            limit = user.track_limit if user is not None else DEFAULT_TRACK_LIMIT
             active = await self._db.tracks.list_active(user_id)
-            if len(active) >= MAX_TRACKED_RIDES:
-                return AddTrackOutcome(AddTrackResult.LIMIT_EXCEEDED)
+            if len(active) >= limit:
+                return AddTrackOutcome(AddTrackResult.LIMIT_EXCEEDED, limit=limit)
             if free_seats_at_selection != 0:
-                return AddTrackOutcome(AddTrackResult.SEATS_AVAILABLE)
+                return AddTrackOutcome(AddTrackResult.SEATS_AVAILABLE, limit=limit)
             existing = await self._db.tracks.find_active(
                 user_id,
                 travel_date,
@@ -78,7 +84,7 @@ class AddTrackedRideUseCase:
                 departure_time,
             )
             if existing is not None:
-                return AddTrackOutcome(AddTrackResult.ALREADY_TRACKED, existing)
+                return AddTrackOutcome(AddTrackResult.ALREADY_TRACKED, existing, limit=limit)
             inactive = await self._db.tracks.find_inactive(
                 user_id,
                 travel_date,
@@ -95,7 +101,7 @@ class AddTrackedRideUseCase:
                 departure_time,
                 now,
             )
-            return AddTrackOutcome(AddTrackResult.ADDED, track)
+            return AddTrackOutcome(AddTrackResult.ADDED, track, limit=limit)
 
 
 @dataclass(frozen=True, slots=True)

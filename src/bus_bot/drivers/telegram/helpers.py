@@ -2,12 +2,14 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import date, datetime
+from html import escape
 from typing import TYPE_CHECKING
 
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from bus_bot.domain.models import (
     AccessRequest,
+    AccessRequestStatus,
     NotifySubscription,
     SystemState,
     TrackedRideView,
@@ -27,6 +29,7 @@ from bus_bot.drivers.telegram.keyboards import (
 from bus_bot.drivers.telegram.screen import callback_chat_id, show_screen
 from bus_bot.drivers.telegram.texts import MessageCatalog
 from bus_bot.use_cases.database_view import UserDatabaseView
+from bus_bot.use_cases.users import AdminUserSummary
 
 if TYPE_CHECKING:
     from bus_bot.bootstrap import Container
@@ -141,13 +144,155 @@ async def ensure_admin_callback(callback: CallbackQuery, container: Container) -
     return False
 
 
-def format_users_list(users: list[User]) -> str:
-    lines: list[str] = ["<b>Зарегистрированные пользователи:</b>\n"]
-    for user in users:
-        prefix = "" if user.is_active else "❌ "
-        username = f"@{user.username}" if user.username else user.display_name
-        lines.append(f"{prefix}{user.user_id} - {username}\n")
-    return "".join(lines)
+USERS_PER_PAGE = 5
+USERS_PAGE_LIMIT = 3400
+
+
+def admin_user_status(summary: AdminUserSummary) -> tuple[str, str]:
+    user = summary.user
+    if summary.is_banned:
+        return "🚫", "забанен"
+    if user.role is UserRole.ADMIN:
+        return "👑", "админ"
+    if user.is_active:
+        return "🟢", "активен"
+    if summary.access_status is AccessRequestStatus.PENDING:
+        return "⏳", "ожидает одобрения"
+    if summary.access_status is AccessRequestStatus.REJECTED:
+        return "⚪️", "не одобрен"
+    return "⚪️", "неактивен"
+
+
+def _user_group(summary: AdminUserSummary) -> str:
+    if summary.is_banned:
+        return "banned"
+    if summary.user.is_active:
+        return "active"
+    return "inactive"
+
+
+_GROUP_TITLES = {
+    "active": "🟢 Активные",
+    "banned": "🚫 Забаненные",
+    "inactive": "⚪️ Без доступа",
+}
+
+
+def _format_user_date(value: datetime) -> str:
+    return value.strftime("%d.%m.%Y")
+
+
+def _format_user_details(summary: AdminUserSummary) -> str:
+    user = summary.user
+    icon, status = admin_user_status(summary)
+    details = [f"{icon} {status}", f"с {_format_user_date(user.created_at)}"]
+    if user.last_seen_at is not None:
+        details.append(f"был {_format_user_date(user.last_seen_at)}")
+    else:
+        details.append("не заходил")
+    return " · ".join(details)
+
+
+def _format_user_username(user: User) -> str:
+    return f"@{escape(user.username)}" if user.username else "без username"
+
+
+def format_user_card(index: int, summary: AdminUserSummary) -> str:
+    user = summary.user
+    limits: list[str] = []
+    if user.auto_book_enabled:
+        limits.append(f"🤖 {user.auto_book_track_limit}")
+    limits.extend([f"🚌 {user.track_limit}", f"🔔 {user.notify_limit}"])
+    usage = f"🔔 {summary.notify_count} · 🚌 {summary.track_count} · ⭐ {summary.favorite_count}"
+    return "\n".join(
+        [
+            f"{index}. <b>{escape(user.display_name)}</b> · <code>{user.user_id}</code> · "
+            f"{_format_user_username(user)}",
+            _format_user_details(summary),
+            f"Сейчас: {usage}",
+            f"Лимиты: {' · '.join(limits)}",
+        ]
+    )
+
+
+def format_admin_user_settings(summary: AdminUserSummary) -> str:
+    user = summary.user
+    auto_book = "✅ включено" if user.auto_book_enabled else "⛔ выключено"
+    return "\n".join(
+        [
+            "⚙️ <b>Настройки пользователя</b>",
+            "",
+            f"<b>{escape(user.display_name)}</b> · <code>{user.user_id}</code> · {_format_user_username(user)}",
+            _format_user_details(summary),
+            f"Сейчас: 🔔 {summary.notify_count}/{user.notify_limit} · "
+            f"🚌 {summary.track_count}/{user.track_limit} · ⭐ {summary.favorite_count}",
+            "",
+            "<b>Лимиты</b>",
+            f"🔔 Напоминания: <b>{user.notify_limit}</b>",
+            f"🚌 Маршрутки: <b>{user.track_limit}</b>",
+            f"🤖 Автобронирование: <b>{user.auto_book_track_limit}</b> · {auto_book}",
+        ]
+    )
+
+
+def paginate_user_pages(
+    summaries: Sequence[AdminUserSummary],
+    *,
+    per_page: int = USERS_PER_PAGE,
+    limit: int = USERS_PAGE_LIMIT,
+) -> list[tuple[str, tuple[AdminUserSummary, ...]]]:
+    if not summaries:
+        return [("", ())]
+    pages: list[tuple[str, tuple[AdminUserSummary, ...]]] = []
+    current: list[str] = []
+    current_summaries: list[AdminUserSummary] = []
+    current_len = 0
+    previous_group: str | None = None
+    for index, summary in enumerate(summaries, start=1):
+        group = _user_group(summary)
+        card = format_user_card(index, summary)
+        block = f"<b>{_GROUP_TITLES[group]}</b>\n{card}" if group != previous_group else card
+        separator = 2 if current else 0
+        if current and (len(current_summaries) >= per_page or current_len + separator + len(block) > limit):
+            pages.append(("\n\n".join(current), tuple(current_summaries)))
+            current = []
+            current_summaries = []
+            current_len = 0
+            separator = 0
+        current.append(block)
+        current_summaries.append(summary)
+        current_len += separator + len(block)
+        previous_group = group
+    if current:
+        pages.append(("\n\n".join(current), tuple(current_summaries)))
+    return pages
+
+
+def paginate_user_cards(
+    summaries: Sequence[AdminUserSummary],
+    *,
+    per_page: int = USERS_PER_PAGE,
+    limit: int = USERS_PAGE_LIMIT,
+) -> list[str]:
+    return [body for body, _ in paginate_user_pages(summaries, per_page=per_page, limit=limit)]
+
+
+def format_users_page(
+    body: str,
+    *,
+    page: int,
+    total_pages: int,
+    total_users: int,
+    active_users: int,
+) -> str:
+    header = (
+        "👥 <b>Пользователи</b>"
+        f" · <i>стр. {page + 1}/{total_pages}</i>\n"
+        f"Всего: {total_users} · активных: {active_users}"
+    )
+    if not body:
+        return header + "\n\nПользователей пока нет."
+    return header + "\n\n" + body
 
 
 def format_notify_list(

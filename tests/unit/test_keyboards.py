@@ -4,16 +4,20 @@ from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
 
 from bus_bot.domain.models import (
+    AccessRequestStatus,
     FavoriteRoute,
     NotifyStatus,
     NotifySubscription,
     TrackedRide,
     TrackedRideView,
     TrackStatus,
+    User,
+    UserRole,
 )
 from bus_bot.drivers.telegram.callbacks import (
     AccessCB,
     AdminCB,
+    AdminUserCB,
     CalendarCB,
     CityCB,
     ConfirmCB,
@@ -33,6 +37,7 @@ from bus_bot.drivers.telegram.keyboards import (
     access_request_keyboard,
     access_requests_keyboard,
     admin_keyboard,
+    admin_user_keyboard,
     back_keyboard,
     buy_ticket_keyboard,
     buy_ticket_reminder_keyboard,
@@ -54,10 +59,45 @@ from bus_bot.drivers.telegram.keyboards import (
     system_keyboard,
     track_keyboard,
     track_test_keyboard,
+    users_keyboard,
 )
+from bus_bot.use_cases.users import AdminUserSummary
 from tests.fakes import make_ride
 
 NOW = datetime(2026, 12, 1, tzinfo=ZoneInfo("UTC"))
+
+
+def _user_summary(
+    *,
+    active: bool = True,
+    banned: bool = False,
+    active_request: bool = False,
+    access_status: AccessRequestStatus | None = None,
+    auto_book_enabled: bool = False,
+) -> AdminUserSummary:
+    user = User(
+        user_id=1001,
+        chat_id=1001,
+        username="tester",
+        first_name="Test",
+        last_name="User",
+        language_code="ru",
+        is_active=active,
+        role=UserRole.USER,
+        timezone="Europe/Minsk",
+        created_at=NOW,
+        updated_at=NOW,
+        last_seen_at=NOW,
+        auto_book_enabled=auto_book_enabled,
+    )
+    return AdminUserSummary(
+        user=user,
+        notify_count=0,
+        track_count=0,
+        favorite_count=0,
+        is_banned=banned,
+        access_status=access_status,
+    )
 
 
 def _subscription() -> NotifySubscription:
@@ -226,9 +266,15 @@ def test_admin_keyboards() -> None:
     more = more_keyboard()
     more_buttons = [button.text for row in more.inline_keyboard for button in row]
     assert more_buttons == ["📂 О проекте", "❓ FAQ", "📡 Обратная связь", "← Назад"]
-    assert admin_keyboard().inline_keyboard
+    admin_buttons = [button.text for row in admin_keyboard().inline_keyboard for button in row]
+    assert "👥 Пользователи" in admin_buttons
+    assert "🤖 Автобронирование" not in admin_buttons
+    assert "🚫 Забанить" not in admin_buttons
     assert system_keyboard().inline_keyboard
     assert confirm_keyboard("feedback", "Yes", "No").inline_keyboard
+    user_confirm = confirm_keyboard("user_ban", "Да", "Нет", user_id=77, page=2)
+    first_confirm = ConfirmCB.unpack(user_confirm.inline_keyboard[0][0].callback_data or "")
+    assert (first_confirm.flow, first_confirm.user_id, first_confirm.page) == ("user_ban", 77, 2)
     assert cancel_confirm_keyboard("feedback").inline_keyboard
     assert back_keyboard("admin").inline_keyboard
     assert db_keyboard(full=False).inline_keyboard
@@ -236,6 +282,56 @@ def test_admin_keyboards() -> None:
     assert invites_keyboard().inline_keyboard
     assert access_requests_keyboard([(1, "Test")]).inline_keyboard
     assert track_test_keyboard().inline_keyboard
+    assert users_keyboard(0, 1).inline_keyboard
+    paged = users_keyboard(1, 3, [(700001, "User One")])
+    callbacks = [button.callback_data for row in paged.inline_keyboard for button in row if button.callback_data]
+    unpacked_admin = [AdminCB.unpack(item) for item in callbacks if item.startswith("admin:")]
+    assert {(item.action, item.page) for item in unpacked_admin} == {("users", 0), ("users", 2)}
+    unpacked_user = [AdminUserCB.unpack(item) for item in callbacks if item.startswith("adminuser:")]
+    assert len(unpacked_user) == 1
+    assert (unpacked_user[0].action, unpacked_user[0].user_id, unpacked_user[0].page) == (
+        "open",
+        700001,
+        1,
+    )
+
+
+def test_admin_user_keyboard_actions() -> None:
+    active = admin_user_keyboard(_user_summary(), page=2)
+    active_callbacks = [
+        AdminUserCB.unpack(button.callback_data)
+        for row in active.inline_keyboard
+        for button in row
+        if button.callback_data and button.callback_data.startswith("adminuser:")
+    ]
+    active_actions = {(item.action, item.value, item.page) for item in active_callbacks}
+    assert ("limit_notify", -1, 2) in active_actions
+    assert ("limit_notify", 1, 2) in active_actions
+    assert ("limit_track", -1, 2) in active_actions
+    assert ("limit_autobook", 1, 2) in active_actions
+    assert ("autobook_toggle", 0, 2) in active_actions
+    assert ("ask_deny", 0, 2) in active_actions
+    assert ("ask_ban", 0, 2) in active_actions
+    assert ("back_list", 0, 2) in active_actions
+
+    banned = admin_user_keyboard(_user_summary(active=False, banned=True))
+    banned_actions = {
+        AdminUserCB.unpack(button.callback_data).action
+        for row in banned.inline_keyboard
+        for button in row
+        if button.callback_data and button.callback_data.startswith("adminuser:")
+    }
+    assert "ask_unban" in banned_actions
+    assert "ask_approve" not in banned_actions
+
+    pending = admin_user_keyboard(_user_summary(active=False, access_status=AccessRequestStatus.PENDING))
+    pending_actions = {
+        AdminUserCB.unpack(button.callback_data).action
+        for row in pending.inline_keyboard
+        for button in row
+        if button.callback_data and button.callback_data.startswith("adminuser:")
+    }
+    assert {"ask_approve", "ask_deny", "ask_ban"} <= pending_actions
 
 
 def test_callback_data_roundtrip() -> None:
@@ -263,5 +359,11 @@ def test_callback_data_roundtrip() -> None:
     assert MenuCB.unpack(MenuCB(action="menu").pack()).action == "menu"
     assert NotifyCB.unpack(NotifyCB(action="add").pack()).action == "add"
     assert TrackCB.unpack(TrackCB(action="add").pack()).action == "add"
-    assert AdminCB.unpack(AdminCB(action="users").pack()).action == "users"
+    admin = AdminCB(action="users", page=2)
+    assert AdminCB.unpack(admin.pack()) == admin
+    assert AdminCB.unpack(AdminCB(action="users").pack()).page == 0
+    user_callback = AdminUserCB(action="limit_notify", user_id=1001, value=-1, page=3)
+    assert AdminUserCB.unpack(user_callback.pack()) == user_callback
+    confirm = ConfirmCB(flow="user_ban", action="yes", user_id=1001, page=3)
+    assert ConfirmCB.unpack(confirm.pack()) == confirm
     assert ConfirmCB.unpack(ConfirmCB(flow="exit", action="yes").pack()).action == "yes"
