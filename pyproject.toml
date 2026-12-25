@@ -28,6 +28,7 @@ bus-bot = "bus_bot.__main__:main"
 bus-bot-reminder = "bus_bot.workers.reminder:main"
 bus-bot-migrate = "bus_bot.tools.migrate:main"
 bus-bot-invite-codes = "bus_bot.tools.invite_codes:main"
+logs = "bus_bot.tools.logs:main"
 
 [dependency-groups]
 dev = [
