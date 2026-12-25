@@ -55,6 +55,12 @@ class AdminCB(CallbackData, prefix="admin"):
     action: str
 
 
+class AutoBookCB(CallbackData, prefix="autobook"):
+    action: str
+    user_id: int = 0
+    value: int = 0
+
+
 class AccessCB(CallbackData, prefix="access"):
     action: str
     request_id: int

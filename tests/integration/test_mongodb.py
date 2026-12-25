@@ -31,6 +31,10 @@ async def test_mongodb_repositories() -> None:
             now=clock.now(),
         )
         assert created.user_id == profile.user_id
+        assert not created.auto_book_enabled
+        assert created.auto_book_track_limit == 3
+        auto = await db.users.set_auto_book(profile.user_id, enabled=True, limit=5, now=clock.now())
+        assert auto is not None and auto.auto_book_enabled and auto.auto_book_track_limit == 5
         assert (await db.users.get(profile.user_id)) is not None
         assert (await db.users.get_by_chat_id(profile.chat_id)) is not None
         assert await db.users.count() == 1

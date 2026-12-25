@@ -21,6 +21,10 @@ class BanStates(StatesGroup):
     waiting_for_user_id = State()
 
 
+class AutoBookStates(StatesGroup):
+    waiting_for_user_id = State()
+
+
 class ExitStates(StatesGroup):
     waiting_for_confirmation = State()
 

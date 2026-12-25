@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from enum import StrEnum
 
+from bus_bot.domain.constants import MAX_AUTO_BOOK_TRACK_LIMIT
 from bus_bot.domain.models import AccessRequestStatus, TelegramProfile, User, UserRole
 from bus_bot.ports.clock import Clock
 from bus_bot.ports.database import Database
@@ -59,6 +60,22 @@ class GetUserUseCase:
 
     async def __call__(self, user_id: int) -> User | None:
         return await self._db.users.get(user_id)
+
+
+class SetAutoBookSettingsUseCase:
+    def __init__(self, db: Database, clock: Clock) -> None:
+        self._db = db
+        self._clock = clock
+
+    async def __call__(self, user_id: int, *, enabled: bool, limit: int) -> User | None:
+        if not 0 <= limit <= MAX_AUTO_BOOK_TRACK_LIMIT:
+            raise ValueError("auto-book track limit out of range")
+        return await self._db.users.set_auto_book(
+            user_id,
+            enabled=enabled,
+            limit=limit,
+            now=self._clock.now(),
+        )
 
 
 class IsUserActiveUseCase:

@@ -10,6 +10,7 @@ from pymongo.asynchronous.collection import AsyncCollection
 from pymongo.asynchronous.mongo_client import AsyncMongoClient
 from pymongo.errors import DuplicateKeyError
 
+from bus_bot.domain.constants import DEFAULT_AUTO_BOOK_TRACK_LIMIT
 from bus_bot.domain.models import (
     AccessRequest,
     AccessRequestStatus,
@@ -66,6 +67,8 @@ def _user(doc: Document) -> User:
         created_at=_dt(doc["created_at"]),
         updated_at=_dt(doc["updated_at"]),
         last_seen_at=_opt_dt(doc.get("last_seen_at")),
+        auto_book_enabled=bool(doc.get("auto_book_enabled", False)),
+        auto_book_track_limit=int(doc.get("auto_book_track_limit", DEFAULT_AUTO_BOOK_TRACK_LIMIT)),
     )
 
 
@@ -338,6 +341,8 @@ class MongoUserRepository:
             "created_at": now,
             "updated_at": now,
             "last_seen_at": now,
+            "auto_book_enabled": False,
+            "auto_book_track_limit": DEFAULT_AUTO_BOOK_TRACK_LIMIT,
         }
         await self.collection.update_one({"_id": profile.user_id}, {"$setOnInsert": document}, upsert=True)
         user = await self.get(profile.user_id)
@@ -372,6 +377,27 @@ class MongoUserRepository:
         document = await self.collection.find_one_and_update(
             {"_id": user_id},
             {"$set": {"is_active": active, "updated_at": now}},
+            return_document=ReturnDocument.AFTER,
+        )
+        return _user(document) if document else None
+
+    async def set_auto_book(
+        self,
+        user_id: int,
+        *,
+        enabled: bool,
+        limit: int,
+        now: datetime,
+    ) -> User | None:
+        document = await self.collection.find_one_and_update(
+            {"_id": user_id},
+            {
+                "$set": {
+                    "auto_book_enabled": enabled,
+                    "auto_book_track_limit": limit,
+                    "updated_at": now,
+                }
+            },
             return_document=ReturnDocument.AFTER,
         )
         return _user(document) if document else None

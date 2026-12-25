@@ -82,7 +82,7 @@ def _create_legacy_db(path: Path) -> None:
 async def test_fresh_database_migration(tmp_path: Path) -> None:
     path = tmp_path / "fresh.db"
     report = await run_migrations(path)
-    assert report.applied == [1, 2, 3]
+    assert report.applied == [1, 2, 3, 4]
     assert report.imported_users == 0
     connection = sqlite3.connect(path)
     try:
@@ -101,7 +101,12 @@ async def test_fresh_database_migration(tmp_path: Path) -> None:
             "announcements",
             "schema_migrations",
         } <= tables
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(users)")}
+        assert {"auto_book_enabled", "auto_book_track_limit"} <= columns
+        defaults = {row[1]: row[4] for row in connection.execute("PRAGMA table_info(users)")}
+        assert defaults["auto_book_enabled"] == "0"
+        assert defaults["auto_book_track_limit"] == "3"
     finally:
         connection.close()
 
@@ -113,7 +118,7 @@ async def test_legacy_database_import(tmp_path: Path) -> None:
     path = tmp_path / "legacy.db"
     _create_legacy_db(path)
     report = await run_migrations(path, "Europe/Minsk")
-    assert report.applied == [1, 2, 3]
+    assert report.applied == [1, 2, 3, 4]
     assert report.backup_path is not None and report.backup_path.exists()
     assert report.imported_users == 2
     assert report.imported_notify == 1
@@ -130,6 +135,10 @@ async def test_legacy_database_import(tmp_path: Path) -> None:
         assert users[1]["role"] == "admin"
         assert users[0]["username"] == "tester"
         assert users[1]["username"] is None
+        assert users[0]["auto_book_enabled"] == 0
+        assert users[0]["auto_book_track_limit"] == 3
+        assert users[1]["auto_book_enabled"] == 0
+        assert users[1]["auto_book_track_limit"] == 3
 
         notify = connection.execute("SELECT * FROM notify_subscriptions").fetchall()
         assert len(notify) == 1
@@ -188,5 +197,52 @@ async def test_legacy_invalid_rows_and_missing_system(tmp_path: Path) -> None:
     connection = sqlite3.connect(path)
     try:
         assert connection.execute("SELECT COUNT(*) FROM system_state").fetchone()[0] == 0
+    finally:
+        connection.close()
+
+
+async def test_v3_database_gets_autobook_columns(tmp_path: Path) -> None:
+    path = tmp_path / "v3.db"
+    connection = sqlite3.connect(path)
+    try:
+        connection.executescript(
+            """
+            CREATE TABLE schema_migrations (
+                version INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                applied_at TEXT NOT NULL
+            ) STRICT;
+            INSERT INTO schema_migrations VALUES (1, 'initial_schema', '2026-01-01T00:00:00Z');
+            INSERT INTO schema_migrations VALUES (2, 'legacy_import', '2026-01-01T00:00:00Z');
+            INSERT INTO schema_migrations VALUES (3, 'access_requests_and_bans', '2026-01-01T00:00:00Z');
+            CREATE TABLE users (
+                user_id INTEGER PRIMARY KEY,
+                chat_id INTEGER NOT NULL,
+                username TEXT,
+                first_name TEXT,
+                last_name TEXT,
+                language_code TEXT,
+                is_active INTEGER NOT NULL DEFAULT 1,
+                role TEXT NOT NULL DEFAULT 'user',
+                timezone TEXT NOT NULL DEFAULT 'Europe/Minsk',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                last_seen_at TEXT
+            ) STRICT;
+            INSERT INTO users (user_id, chat_id, created_at, updated_at)
+            VALUES (1001, 1001, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+            """
+        )
+        connection.commit()
+    finally:
+        connection.close()
+    report = await run_migrations(path)
+    assert report.applied == [4]
+    connection = sqlite3.connect(path)
+    try:
+        row = connection.execute(
+            "SELECT auto_book_enabled, auto_book_track_limit FROM users WHERE user_id = 1001"
+        ).fetchone()
+        assert row == (0, 3)
     finally:
         connection.close()

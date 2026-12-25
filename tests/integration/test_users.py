@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import pytest
+
 from bus_bot.adapters.db.sqlite import SqliteDatabase
+from bus_bot.domain.constants import DEFAULT_AUTO_BOOK_TRACK_LIMIT, MAX_AUTO_BOOK_TRACK_LIMIT
 from bus_bot.domain.models import UserRole
 from bus_bot.use_cases.invites import RegisterResult, RegisterUserUseCase
 from bus_bot.use_cases.users import (
     BanUserUseCase,
     GetStatisticsUseCase,
     GetUserOverviewUseCase,
+    SetAutoBookSettingsUseCase,
     StartResult,
     StartUserUseCase,
 )
@@ -168,3 +172,32 @@ async def test_ban_and_statistics(db: SqliteDatabase, clock: FixedClock) -> None
     assert overview.notify_dates == 0
     assert overview.tracked_rides == 0
     assert overview.favorites == 0
+
+
+async def test_autobook_settings(db: SqliteDatabase, clock: FixedClock) -> None:
+    profile = make_profile()
+    created = await db.users.create(
+        profile,
+        role=UserRole.USER,
+        timezone="Europe/Minsk",
+        now=clock.now(),
+    )
+    assert not created.auto_book_enabled
+    assert created.auto_book_track_limit == DEFAULT_AUTO_BOOK_TRACK_LIMIT
+
+    use_case = SetAutoBookSettingsUseCase(db, clock)
+    updated = await use_case(profile.user_id, enabled=True, limit=5)
+    assert updated is not None
+    assert updated.auto_book_enabled
+    assert updated.auto_book_track_limit == 5
+
+    updated = await use_case(profile.user_id, enabled=False, limit=0)
+    assert updated is not None
+    assert not updated.auto_book_enabled
+    assert updated.auto_book_track_limit == 0
+
+    assert await use_case(424242, enabled=True, limit=1) is None
+    with pytest.raises(ValueError):
+        await use_case(profile.user_id, enabled=True, limit=-1)
+    with pytest.raises(ValueError):
+        await use_case(profile.user_id, enabled=True, limit=MAX_AUTO_BOOK_TRACK_LIMIT + 1)

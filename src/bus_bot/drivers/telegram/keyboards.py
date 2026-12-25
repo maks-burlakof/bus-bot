@@ -7,10 +7,11 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeybo
 from aiogram.utils.keyboard import InlineKeyboardBuilder, ReplyKeyboardBuilder
 
 from bus_bot.domain.cities import CITIES
-from bus_bot.domain.models import FavoriteRoute, NotifySubscription, Ride, TrackedRideView
+from bus_bot.domain.models import FavoriteRoute, NotifySubscription, Ride, TrackedRideView, User
 from bus_bot.drivers.telegram.callbacks import (
     AccessCB,
     AdminCB,
+    AutoBookCB,
     CalendarCB,
     CityCB,
     ConfirmCB,
@@ -394,9 +395,37 @@ def more_keyboard(is_admin: bool) -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
+def autobook_keyboard(user: User) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(
+            text="⛔ Выключить доступ" if user.auto_book_enabled else "✅ Включить доступ",
+            callback_data=AutoBookCB(action="toggle", user_id=user.user_id).pack(),
+        )
+    )
+    builder.row(
+        InlineKeyboardButton(
+            text="➖",
+            callback_data=AutoBookCB(action="limit", user_id=user.user_id, value=-1).pack(),
+        ),
+        InlineKeyboardButton(
+            text="➕",
+            callback_data=AutoBookCB(action="limit", user_id=user.user_id, value=1).pack(),
+        ),
+    )
+    builder.row(
+        InlineKeyboardButton(
+            text="← Назад",
+            callback_data=AutoBookCB(action="back", user_id=user.user_id).pack(),
+        )
+    )
+    return builder.as_markup()
+
+
 def admin_keyboard() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(text="👥 Пользователи", callback_data=AdminCB(action="users"))
+    builder.button(text="🤖 Автобронирование", callback_data=AdminCB(action="autobook"))
     builder.button(text="🚫 Забанить", callback_data=AdminCB(action="ban"))
     builder.button(text="📨 Заявки", callback_data=AdminCB(action="access"))
     builder.button(text="🔐 Коды", callback_data=AdminCB(action="invites"))
@@ -409,7 +438,7 @@ def admin_keyboard() -> InlineKeyboardMarkup:
     builder.button(text="🧪 Тест", callback_data=AdminCB(action="test"))
     builder.button(text="⛔️ Выключить", callback_data=AdminCB(action="exit"))
     builder.button(text="← Назад", callback_data=MenuCB(action="menu"))
-    builder.adjust(2, 2, 2, 2, 2, 2, 1)
+    builder.adjust(2, 2, 2, 2, 2, 2, 2)
     return builder.as_markup()
 
 

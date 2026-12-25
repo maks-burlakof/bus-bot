@@ -64,6 +64,7 @@ from bus_bot.use_cases.users import (
     GetUserUseCase,
     IsUserActiveUseCase,
     ListUsersUseCase,
+    SetAutoBookSettingsUseCase,
     StartUserUseCase,
 )
 
@@ -103,6 +104,7 @@ class Container:
         self.is_user_active = IsUserActiveUseCase(db, admin_chat_id=settings.admin_chat_id)
         self.list_users = ListUsersUseCase(db)
         self.ban_user = BanUserUseCase(db, clock, admin_chat_id=settings.admin_chat_id)
+        self.set_autobook_settings = SetAutoBookSettingsUseCase(db, clock)
         self.request_access = RequestAccessUseCase(db, clock, notifier)
         self.resolve_access = ResolveAccessRequestUseCase(db, clock)
         self.statistics = GetStatisticsUseCase(db)

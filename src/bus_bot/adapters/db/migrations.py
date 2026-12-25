@@ -12,7 +12,7 @@ import aiosqlite
 
 logger = logging.getLogger(__name__)
 
-LATEST_VERSION = 3
+LATEST_VERSION = 4
 _NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
 
 _SCHEMA_STATEMENTS: tuple[str, ...] = (
@@ -26,6 +26,8 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
         language_code TEXT,
         is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
         role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin')),
+        auto_book_enabled INTEGER NOT NULL DEFAULT 0 CHECK (auto_book_enabled IN (0, 1)),
+        auto_book_track_limit INTEGER NOT NULL DEFAULT 3 CHECK (auto_book_track_limit >= 0),
         timezone TEXT NOT NULL DEFAULT 'Europe/Minsk',
         created_at TEXT NOT NULL DEFAULT ({_NOW}),
         updated_at TEXT NOT NULL DEFAULT ({_NOW}),
@@ -481,6 +483,30 @@ async def run_migrations(path: Path, timezone_name: str = "Europe/Minsk") -> Mig
                 await connection.rollback()
                 raise
             report.applied.append(3)
+
+        if current < 4:
+            await connection.execute("BEGIN IMMEDIATE")
+            try:
+                now = datetime.now(UTC)
+                if not await _column_exists(connection, "users", "auto_book_enabled"):
+                    await connection.execute(
+                        "ALTER TABLE users ADD COLUMN auto_book_enabled INTEGER NOT NULL DEFAULT 0 "
+                        "CHECK (auto_book_enabled IN (0, 1))"
+                    )
+                if not await _column_exists(connection, "users", "auto_book_track_limit"):
+                    await connection.execute(
+                        "ALTER TABLE users ADD COLUMN auto_book_track_limit INTEGER NOT NULL DEFAULT 3 "
+                        "CHECK (auto_book_track_limit >= 0)"
+                    )
+                await connection.execute(
+                    "INSERT INTO schema_migrations (version, name, applied_at) VALUES (4, ?, ?)",
+                    ("user_autobook_settings", _iso(now)),
+                )
+                await connection.commit()
+            except BaseException:
+                await connection.rollback()
+                raise
+            report.applied.append(4)
 
         await connection.execute(f"PRAGMA user_version = {LATEST_VERSION}")
     finally:
