@@ -5,7 +5,11 @@ from typing import Any
 
 import structlog
 from aiogram import BaseMiddleware
-from aiogram.types import TelegramObject
+from aiogram.enums import ChatType
+from aiogram.exceptions import TelegramAPIError
+from aiogram.types import Message, TelegramObject
+
+from bus_bot.drivers.telegram.screen import reset_user_turn, start_user_turn
 
 logger = structlog.get_logger(__name__)
 
@@ -27,6 +31,49 @@ class BannedUserMiddleware(BaseMiddleware):
             logger.info("update.ignored_banned", user_id=user.id)
             return None
         return await handler(event, data)
+
+
+class UserMessageCleanupMiddleware(BaseMiddleware):
+    """Delete incoming user text in private chats and mark the reply turn.
+
+    Telegram allows bots to delete incoming messages in private chats for 48
+    hours. If deletion fails, the screen renderer is told to send a fresh
+    message instead of editing the old one, keeping the bot message last.
+    """
+
+    async def __call__(
+        self,
+        handler: Any,
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        if (
+            not isinstance(event, Message)
+            or event.chat.type != ChatType.PRIVATE
+            or event.text is None
+            or event.from_user is None
+            or event.from_user.is_bot
+        ):
+            return await handler(event, data)
+        container = data.get("container")
+        if container is None:
+            return await handler(event, data)
+        deleted = False
+        try:
+            await container.bot.delete_message(event.chat.id, event.message_id)
+        except TelegramAPIError as error:
+            logger.debug(
+                "user_message.delete_failed",
+                user_id=event.from_user.id,
+                error=type(error).__name__,
+            )
+        else:
+            deleted = True
+        token = start_user_turn(deleted=deleted)
+        try:
+            return await handler(event, data)
+        finally:
+            reset_user_turn(token)
 
 
 class ContextMiddleware(BaseMiddleware):
