@@ -270,21 +270,19 @@ STATIC_MESSAGES: dict[str, tuple[str, ...]] = {
     "notify_hint": ("Нажми на дату, чтобы проверить наличие рейсов, или ❌, чтобы удалить.",),
     "track_hint": ("🔄 — проверить места, 🤖 — автобронирование, ❌ — удалить.",),
     "autobook_unavailable": ("🤖 Автобронирование недоступно. Попроси администратора включить доступ.",),
-    "autobook_account_request": (
-        "Отправь номер телефона аккаунта Atlasbus в формате +375XXXXXXXXX.\nОтменить - /cancel",
-    ),
     "autobook_phone_invalid": ("Не похоже на белорусский номер. Отправь номер в формате +375XXXXXXXXX.",),
     "autobook_code_invalid": ("Неверный код. Проверь цифры и попробуй ещё раз.",),
     "autobook_link_failed": ("Не удалось привязать аккаунт Atlasbus. Попробуй ещё раз позже.",),
-    "autobook_passenger_first_name": ("Введи имя пассажира для автобронирования.\nОтменить - /cancel",),
-    "autobook_passenger_last_name": ("Теперь введи фамилию пассажира.",),
-    "autobook_passenger_invalid": ("Имя и фамилия должны быть непустыми и не длиннее 64 символов.",),
-    "autobook_track_enabled": ("🤖 Автобронирование включено для этого рейса.",),
+    "autobook_passenger_invalid": ("Напиши имя и фамилию через пробел — например: Иван Иванов.",),
+    "autobook_track_enabled": ("🎉 Готово! Автобронирование включено для этого рейса.",),
     "autobook_track_disabled": ("🤖 Автобронирование выключено для этого рейса.",),
     "autobook_track_not_allowed": ("Автобронирование отключено администратором.",),
     "autobook_track_not_found": ("Рейс не найден.",),
-    "autobook_need_account": ("Сначала привяжи аккаунт Atlasbus, чтобы включить автобронирование.",),
-    "autobook_need_passenger": ("Сначала укажи пассажира для автобронирования.",),
+    "autobook_need_account": ("Чтобы включить автобронирование, сначала привяжи аккаунт Atlasbus.",),
+    "autobook_need_passenger": ("Чтобы включить автобронирование, сначала укажи пассажира.",),
+    "autobook_setup_cancelled": ("Настройка отменена",),
+    "autobook_cancelled": ("Настройка отменена. Продолжить можно в разделе «🤖 Автобронирование».",),
+    "autobook_code_resent": ("Код отправлен ещё раз",),
     "autobook_cancel_success": ("Бронь отменена.",),
     "autobook_admin_tracks_disabled": (
         "Администратор изменил настройки автобронирования — часть маршруток больше не "
@@ -303,23 +301,58 @@ STATIC_MESSAGES: dict[str, tuple[str, ...]] = {
 }
 
 DYNAMIC_MESSAGES: dict[str, Callable[..., str]] = {
+    "autobook_phone_request": lambda for_track: (
+        "<b>Шаг 1 из 2 · Аккаунт Atlasbus</b> 🔗\n\n"
+        "Билеты бронируются через твой аккаунт Atlasbus. Отправь номер телефона, "
+        "к которому он привязан, — например, +375291234567.\n\n"
+        + (
+            "Как только закончим настройку, сразу включу автобронирование для выбранного рейса.\n\n"
+            if for_track
+            else ""
+        )
+        + "Прервать можно кнопкой ниже или командой /cancel."
+    ),
     "autobook_code_sent": lambda phone, code_length, next_message=0: (
-        f"Код отправлен на {phone}. Введи {code_length}-значный код из SMS.\nОтменить - /cancel"
-        + (f"\nПовторно запросить код можно через {next_message} сек. (/resend)" if next_message else "")
+        f"<b>📩 Код отправлен на {phone}</b>\n\n"
+        f"Введи {code_length} цифры из SMS, чтобы подтвердить аккаунт.\n"
+        + (
+            f"Если код не пришёл, нажми «Отправить ещё раз» через {next_message} сек."
+            if next_message
+            else "Если код не пришёл, нажми «Отправить ещё раз»."
+        )
     ),
     "autobook_rate_limited": lambda seconds: (
         f"Atlasbus просит подождать {seconds} сек. перед повторной отправкой кода."
     ),
     "autobook_linked": lambda phone: f"✅ Аккаунт Atlasbus привязан: {phone}",
+    "autobook_passenger_request": lambda for_track: (
+        "<b>Шаг 2 из 2 · Пассажир</b> 👤\n\n"
+        "Напиши имя и фамилию, как в билете, одной строкой — например: Иван Иванов.\n\n"
+        + ("После этого сразу включу автобронирование для выбранного рейса.\n\n" if for_track else "")
+        + "Прервать можно кнопкой ниже или командой /cancel."
+    ),
     "autobook_passenger_saved": lambda first, last: f"✅ Пассажир сохранён: {first} {last}",
     "autobook_track_limit": lambda limit: f"Достигнут лимит треков с автобронированием: {limit}.",
-    "autobook_status": lambda enabled, account, passenger, count, limit: (
+    "autobook_setup": lambda account_line, passenger_line: (
         "<b>🤖 Автобронирование</b>\n\n"
-        f"Доступ: {'✅ включён' if enabled else '⛔ выключен'}\n"
-        f"Аккаунт Atlasbus: {account}\n"
+        "Бот сам купит билет, как только появятся места. Осталось настроить пару вещей:\n\n"
+        f"{account_line}\n{passenger_line}\n\n"
+        "Это займёт меньше минуты."
+    ),
+    "autobook_status": lambda phone, passenger, count, limit: (
+        "<b>🤖 Автобронирование</b>\n"
+        "✅ Всё готово!\n\n"
+        f"Аккаунт Atlasbus: {phone}\n"
         f"Пассажир: {passenger}\n"
         f"Треков с автобронированием: {count} из {limit}\n\n"
-        "Включить автобронирование для рейса можно кнопкой 🤖 в разделе «Мои маршрутки»."
+        "Включай 🤖 у нужного рейса в «Мои маршрутки» — бот забронирует билет, как только появятся места."
+    ),
+    "autobook_done": lambda phone, passenger: (
+        "<b>🎉 Готово! Автобронирование настроено.</b>\n\n"
+        f"🔗 Аккаунт Atlasbus: {phone}\n"
+        f"👤 Пассажир: {passenger}\n\n"
+        "Открой «Мои маршрутки» и нажми 🤖 у нужного рейса — "
+        "бот забронирует билет, как только появятся места."
     ),
     "autobook_card": lambda name, user_id, enabled, limit, max_limit: (
         "<b>🤖 Автобронирование</b>\n\n"

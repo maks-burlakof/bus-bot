@@ -985,11 +985,11 @@ async def test_autobook_auth_and_passenger_flow(
     await bot_user.send("/menu")
     await bot_user.click(MenuCB(action="more").pack())
     await bot_user.click(MenuCB(action="autobook").pack())
-    assert any("Аккаунт Atlasbus: не привязан" in text for text in _texts(bot_chat))
-    assert any("Пассажир: не указан" in text for text in _texts(bot_chat))
+    assert any("Аккаунт Atlasbus — ещё не привязан" in text for text in _texts(bot_chat))
+    assert any("Пассажир — ещё не указан" in text for text in _texts(bot_chat))
 
-    await bot_user.click(AtlasCB(action="link").pack())
-    assert any("номер телефона" in text for text in _texts(bot_chat))
+    await bot_user.click(AtlasCB(action="setup").pack())
+    assert any("Шаг 1 из 2" in text and "номер телефона" in text for text in _texts(bot_chat))
     await bot_user.send("123")
     assert any("Не похоже" in text for text in _texts(bot_chat))
     atlas_client.request_code_error = AtlasRateLimitError(15)
@@ -1003,6 +1003,9 @@ async def test_autobook_auth_and_passenger_flow(
     await bot_user.send("/resend")
     assert len(atlas_client.phones_requested) >= 2
     assert atlas_client.phones_requested[-1] == "375291234567"
+    await bot_user.click(AtlasCB(action="resend").pack())
+    assert len(atlas_client.phones_requested) >= 3
+    assert atlas_client.phones_requested[-1] == "375291234567"
     atlas_client.verify_error = AtlasAuthError("bad code")
     await bot_user.send("0000")
     assert any("Неверный код" in text for text in _texts(bot_chat))
@@ -1014,16 +1017,39 @@ async def test_autobook_auth_and_passenger_flow(
     assert account.status is AtlasAccountStatus.ACTIVE
     assert account.phone == "+375291234567"
 
-    await bot_user.click(AtlasCB(action="passenger").pack())
-    assert any("имя пассажира" in text for text in _texts(bot_chat))
-    await bot_user.send(" максим ")
-    assert any("фамилию" in text for text in _texts(bot_chat))
-    await bot_user.send(" бурлаков ")
+    assert any("Шаг 2 из 2" in text for text in _texts(bot_chat))
+    await bot_user.send(" максим бурлаков ")
     assert any("Пассажир сохранён" in text for text in _texts(bot_chat))
+    assert any("Автобронирование настроено" in text for text in _texts(bot_chat))
     profile = await app_container.db.passenger_profiles.get(bot_user.user.id)
     assert profile is not None
     assert profile.first_name == "максим"
     assert profile.last_name == "бурлаков"
+
+
+async def test_autobook_setup_resumes_and_can_be_cancelled(
+    bot_user,
+    bot_chat,
+    app_container: Container,
+) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    await _prepare_autobook(app_container, bot_user.user.id, profile=False)
+    await bot_user.send("/menu")
+    await bot_user.click(MenuCB(action="more").pack())
+    await bot_user.click(MenuCB(action="autobook").pack())
+    assert any("Аккаунт Atlasbus — +375291234567" in text for text in _texts(bot_chat))
+    assert any("Пассажир — ещё не указан" in text for text in _texts(bot_chat))
+
+    await bot_user.click(AtlasCB(action="setup").pack())
+    assert any("Шаг 2 из 2" in text for text in _texts(bot_chat))
+    await bot_user.click(AtlasCB(action="cancel").pack())
+    assert any("Осталось настроить пару вещей" in text for text in _texts(bot_chat))
+
+    await bot_user.click(AtlasCB(action="setup").pack())
+    await bot_user.send("Максим")
+    assert any("имя и фамилию через пробел" in text for text in _texts(bot_chat))
+    await bot_user.send("Максим Бурлаков")
+    assert any("Автобронирование настроено" in text for text in _texts(bot_chat))
 
 
 async def test_autobook_track_toggle_pending_setup(
@@ -1050,12 +1076,11 @@ async def test_autobook_track_toggle_pending_setup(
     )
     await bot_user.send("/track")
     await bot_user.click(TrackCB(action="autobook", track_id=track.id).pack())
-    assert any("Сначала привяжи аккаунт" in text for text in _texts(bot_chat))
+    assert any("Шаг 1 из 2" in text for text in _texts(bot_chat))
     await bot_user.send("+375291234567")
     await bot_user.send("1234")
-    assert any("Сначала укажи пассажира" in text for text in _texts(bot_chat))
-    await bot_user.send("Максим")
-    await bot_user.send("Бурлаков")
+    assert any("Шаг 2 из 2" in text for text in _texts(bot_chat))
+    await bot_user.send("Максим Бурлаков")
     assert any("Автобронирование включено" in text for text in _texts(bot_chat))
     enabled = await app_container.db.tracks.get(track.id)
     assert enabled is not None and enabled.auto_book
