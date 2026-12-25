@@ -18,7 +18,7 @@ from bus_bot.adapters.security import FernetTokenCipher
 from bus_bot.adapters.telegram.notifier import AiogramNotifier
 from bus_bot.bootstrap import Container
 from bus_bot.config.settings import Settings
-from bus_bot.domain.errors import AtlasAuthError, AtlasRateLimitError
+from bus_bot.domain.errors import AtlasAuthError
 from bus_bot.domain.models import AtlasAccountStatus, AutoBookOrderStatus, TelegramProfile, TrackStatus, UserRole
 from bus_bot.drivers.telegram.callbacks import (
     AccessCB,
@@ -437,8 +437,9 @@ async def test_start_existing_user(bot_user, bot_chat, app_container: Container)
     await _seed_user(app_container, bot_user, bot_chat)
     await bot_user.send("/start")
     texts = _texts(bot_chat)
-    assert any("А вот и список" in text for text in texts)
     assert any("Главное меню" in text for text in texts)
+    assert not any("А вот и список" in text for text in texts)
+    assert not any("Я бот, который" in text for text in texts)
 
 
 async def test_registration_invalid_code(bot_user, bot_chat, anonymous_container: Container) -> None:
@@ -1024,24 +1025,15 @@ async def test_autobook_auth_and_passenger_flow(
     assert any("Шаг 1 из 2" in text and "номер телефона" in text for text in _texts(bot_chat))
     await bot_user.send("123")
     assert any("Не похоже" in text for text in _texts(bot_chat))
-    atlas_client.request_code_error = AtlasRateLimitError(15)
     await bot_user.send("8 (029) 123-45-67")
-    assert any("Слишком много попыток" in text and "15 секунд" in text for text in _texts(bot_chat))
-    atlas_client.request_code_error = None
-    await bot_user.send("8 (029) 123-45-67")
-    assert any("Код отправлен" in text for text in _texts(bot_chat))
-    assert any("30 сек" in text for text in _texts(bot_chat))
-    assert atlas_client.phones_requested[-1] == "375291234567"
+    assert any(
+        "reCAPTCHA" in text and "Открыть Atlasbus" in text and "+375291234567" in text for text in _texts(bot_chat)
+    )
+    assert atlas_client.phones_requested == []
     await bot_user.send("/resend")
-    assert len(atlas_client.phones_requested) >= 2
-    assert atlas_client.phones_requested[-1] == "375291234567"
-    atlas_client.request_code_error = AtlasRateLimitError(600)
-    await bot_user.send("/resend")
-    assert any("Попробуйте ещё раз через 10 минут" in text for text in _texts(bot_chat))
-    atlas_client.request_code_error = None
+    assert atlas_client.phones_requested == []
     await bot_user.click(AtlasCB(action="resend").pack())
-    assert len(atlas_client.phones_requested) >= 3
-    assert atlas_client.phones_requested[-1] == "375291234567"
+    assert atlas_client.phones_requested == []
     atlas_client.verify_error = AtlasAuthError("bad code")
     await bot_user.send("0000")
     assert any("Неверный код" in text for text in _texts(bot_chat))

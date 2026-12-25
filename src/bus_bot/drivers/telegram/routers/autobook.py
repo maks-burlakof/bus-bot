@@ -10,8 +10,9 @@ from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
-from bus_bot.domain.errors import AtlasAuthError, AtlasError, AtlasRateLimitError, InvalidInputError
+from bus_bot.domain.errors import AtlasAuthError, AtlasError, InvalidInputError
 from bus_bot.domain.models import AtlasAccount, AtlasAccountStatus, PassengerProfile, User
+from bus_bot.domain.phone import normalize_belarus_phone
 from bus_bot.drivers.telegram.callbacks import AtlasCB, AutoBookOrderCB
 from bus_bot.drivers.telegram.helpers import (
     ensure_active_callback,
@@ -173,27 +174,32 @@ async def _show_passenger_input(
     await remember_screen(state, screen)
 
 
-async def _show_code_sent(
+def _atlas_login_url(container: Container) -> str:
+    return f"{container.settings.atlas_base_url.rstrip('/')}/login"
+
+
+async def _show_code_prompt(
     screen: Screen,
     container: Container,
     state: FSMContext,
     *,
     phone: str,
-    code_length: int,
-    next_message: int,
     pending_track_id: int | None,
+    header: str | None = None,
 ) -> None:
-    text = container.catalog.dynamic("autobook_code_sent")(
-        phone,
-        code_length,
-        next_message,
+    text = container.catalog.dynamic("autobook_code_sent")(phone)
+    if header:
+        text = header + "\n\n" + text
+    await screen.show(
+        text,
+        reply_markup=autobook_code_keyboard(_atlas_login_url(container)),
+        parse_mode="HTML",
     )
-    await screen.show(text, reply_markup=autobook_code_keyboard(), parse_mode="HTML")
     await state.set_state(AtlasAuthStates.waiting_code)
     await state.update_data(
         phone=phone,
-        code_length=code_length,
-        next_message=next_message,
+        code_length=4,
+        next_message=0,
         pending_track_id=pending_track_id,
     )
     await remember_screen(state, screen)
@@ -339,28 +345,16 @@ async def _handle_code_resend(callback: CallbackQuery, container: Container, sta
     if not phone:
         await callback.answer(container.catalog.get("no_records"), show_alert=True)
         return
-    try:
-        requested = await container.request_atlas_code(phone)
-    except AtlasRateLimitError as error:
-        await callback.answer(
-            container.catalog.dynamic("autobook_rate_limited")(error.seconds),
-            show_alert=True,
-        )
-        return
-    except AtlasError, InvalidInputError:
-        await callback.answer(container.catalog.get("autobook_link_failed"), show_alert=True)
-        return
-    await callback.answer(container.catalog.get("autobook_code_resent"))
     pending = data.get("pending_track_id")
+    await callback.answer(container.catalog.get("autobook_code_resent"))
     screen = screen_for(callback, container)
-    await _show_code_sent(
+    await _show_code_prompt(
         screen,
         container,
         state,
-        phone=requested.phone,
-        code_length=requested.code_length,
-        next_message=requested.next_message,
+        phone=phone,
         pending_track_id=int(pending) if pending is not None else None,
+        header=container.catalog.get("autobook_code_again"),
     )
 
 
@@ -432,9 +426,8 @@ async def phone_handler(message: Message, state: FSMContext, container: Containe
         return
     data = await state.get_data()
     pending = data.get("pending_track_id")
-    try:
-        outcome = await container.request_atlas_code(message.text or "")
-    except InvalidInputError:
+    phone = normalize_belarus_phone(message.text or "")
+    if phone is None:
         await show_state_screen(
             message,
             container,
@@ -444,45 +437,11 @@ async def phone_handler(message: Message, state: FSMContext, container: Containe
             parse_mode=None,
         )
         return
-    except AtlasRateLimitError as error:
-        await show_state_screen(
-            message,
-            container,
-            state,
-            container.catalog.dynamic("autobook_rate_limited")(error.seconds),
-            reply_markup=autobook_cancel_keyboard(),
-            parse_mode=None,
-        )
-        return
-    except AtlasError:
-        logger.warning("atlas.auth_code_failed", user_id=message.from_user.id)
-        await show_state_screen(
-            message,
-            container,
-            state,
-            container.catalog.get("autobook_link_failed"),
-            reply_markup=autobook_cancel_keyboard(),
-            parse_mode=None,
-        )
-        return
-    except Exception:
-        logger.exception("atlas.auth_code_failed", user_id=message.from_user.id)
-        await show_state_screen(
-            message,
-            container,
-            state,
-            container.catalog.get("autobook_link_failed"),
-            reply_markup=autobook_cancel_keyboard(),
-            parse_mode=None,
-        )
-        return
-    await _show_code_sent(
+    await _show_code_prompt(
         screen,
         container,
         state,
-        phone=outcome.phone,
-        code_length=outcome.code_length,
-        next_message=outcome.next_message,
+        phone=phone,
         pending_track_id=int(pending) if pending is not None else None,
     )
 
@@ -505,47 +464,25 @@ async def code_handler(message: Message, state: FSMContext, container: Container
     phone = str(data.get("phone") or "")
     pending = data.get("pending_track_id")
     if text.lower() == "/resend":
-        try:
-            requested = await container.request_atlas_code(phone)
-        except AtlasRateLimitError as error:
-            await show_state_screen(
-                message,
-                container,
-                state,
-                container.catalog.dynamic("autobook_rate_limited")(error.seconds),
-                reply_markup=autobook_code_keyboard(),
-                parse_mode=None,
-            )
-            return
-        except AtlasError, InvalidInputError:
-            await show_state_screen(
-                message,
-                container,
-                state,
-                container.catalog.get("autobook_link_failed"),
-                reply_markup=autobook_code_keyboard(),
-                parse_mode=None,
-            )
-            return
-        await _show_code_sent(
+        await _show_code_prompt(
             screen,
             container,
             state,
-            phone=requested.phone,
-            code_length=requested.code_length,
-            next_message=requested.next_message,
+            phone=phone,
             pending_track_id=int(pending) if pending is not None else None,
+            header=container.catalog.get("autobook_code_again"),
         )
         return
     code_length = int(data.get("code_length") or 4)
     code = text.replace(" ", "")
+    code_keyboard = autobook_code_keyboard(_atlas_login_url(container))
     if not code.isdigit() or len(code) != code_length:
         await show_state_screen(
             message,
             container,
             state,
             container.catalog.get("autobook_code_invalid"),
-            reply_markup=autobook_code_keyboard(),
+            reply_markup=code_keyboard,
             parse_mode=None,
         )
         return
@@ -557,7 +494,7 @@ async def code_handler(message: Message, state: FSMContext, container: Container
             container,
             state,
             container.catalog.get("autobook_code_invalid"),
-            reply_markup=autobook_code_keyboard(),
+            reply_markup=code_keyboard,
             parse_mode=None,
         )
         return
@@ -568,7 +505,7 @@ async def code_handler(message: Message, state: FSMContext, container: Container
             container,
             state,
             container.catalog.get("autobook_link_failed"),
-            reply_markup=autobook_code_keyboard(),
+            reply_markup=code_keyboard,
             parse_mode=None,
         )
         return
@@ -579,7 +516,7 @@ async def code_handler(message: Message, state: FSMContext, container: Container
             container,
             state,
             container.catalog.get("autobook_link_failed"),
-            reply_markup=autobook_code_keyboard(),
+            reply_markup=code_keyboard,
             parse_mode=None,
         )
         return

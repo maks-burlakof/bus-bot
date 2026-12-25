@@ -31,6 +31,9 @@ from bus_bot.ports.atlas import (
 
 logger = structlog.get_logger(__name__)
 _LONG_DIGITS = re.compile(r"\d{7,}")
+_WEB_USER_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36"
+)
 
 
 def _log_url(url: str) -> str:
@@ -85,15 +88,28 @@ class AtlasApiClient:
             )
         return self._session
 
-    def _headers(self, id_token: str | None = None) -> dict[str, str]:
+    def _headers(
+        self,
+        id_token: str | None = None,
+        *,
+        auth_endpoint: bool = False,
+    ) -> dict[str, str]:
+        referer = f"{self._base_url}/login" if auth_endpoint else f"{self._base_url}/"
         headers = {
-            "Accept": "application/json",
-            "User-Agent": f"bus-bot/{self._app_version}",
+            "Accept": "application/json, text/plain, */*",
+            "Accept-Language": "en-US,en;q=0.9",
+            "User-Agent": _WEB_USER_AGENT,
+            "sec-ch-ua": '"Not;A=Brand";v="8", "Chromium";v="150"',
+            "sec-ch-ua-mobile": "?0",
+            "sec-ch-ua-platform": '"Linux"',
+            "Sec-Fetch-Dest": "empty",
+            "Sec-Fetch-Mode": "cors",
+            "Sec-Fetch-Site": "same-origin",
             "X-Application-Source": "web",
             "X-Application-Version": self._app_version,
             "X-SAAS-Partner-Id": "atlas",
             "Origin": self._base_url,
-            "Referer": f"{self._base_url}/",
+            "Referer": referer,
         }
         if id_token:
             headers["Authorization"] = id_token
@@ -125,7 +141,7 @@ class AtlasApiClient:
                 url,
                 params=params,
                 json=json,
-                headers=self._headers(id_token),
+                headers=self._headers(id_token, auth_endpoint=auth_endpoint),
             ) as response:
                 status = response.status
                 text = await response.text()
@@ -221,12 +237,13 @@ class AtlasApiClient:
     async def request_code(self, phone: str) -> SmsCodeRequested:
         now = datetime.now(ZoneInfo("Europe/Minsk")).replace(microsecond=0)
         ts = now.isoformat(timespec="seconds")
-        signature = hashlib.sha1(  # noqa: S324 - Atlasbus protocol requires SHA1
+        signature = hashlib.md5(  # noqa: S324 - Atlasbus web protocol requires MD5
             f"{phone}:{ts}:{ATLAS_APP_SALT}:{self._app_version}".encode()
         ).hexdigest()
         payload = await self._request_json(
             "POST",
             "/api/auth/code",
+            params={"operatorId": ""},
             json={
                 "captchaToken": "",
                 "phoneNumber": phone,

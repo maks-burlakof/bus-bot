@@ -8,7 +8,7 @@ from aiogram import F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
-from aiogram.types import Message
+from aiogram.types import Message, ReplyKeyboardMarkup
 
 from bus_bot import __version__
 from bus_bot.domain.models import User, UserRole
@@ -47,8 +47,18 @@ if TYPE_CHECKING:
 router = Router(name="start")
 
 
-async def _send_sticker(message: Message, container: Container, key: str) -> None:
-    await container.bot.send_sticker(message.chat.id, container.catalog.get(key))
+async def _send_sticker(
+    message: Message,
+    container: Container,
+    key: str,
+    *,
+    reply_markup: ReplyKeyboardMarkup | None = None,
+) -> None:
+    await container.bot.send_sticker(
+        message.chat.id,
+        container.catalog.get(key),
+        reply_markup=reply_markup,
+    )
 
 
 async def send_registration_success(
@@ -167,20 +177,12 @@ async def start(message: Message, state: FSMContext, container: Container) -> No
             disable_notification=True,
         )
         return
-    if outcome.result is StartResult.NEW:
-        await _send_sticker(message, container, "start_new_user_sticker")
-        await message.answer(
-            container.catalog.get("start_new_user") % (profile.first_name or "друг"),
-            parse_mode="Markdown",
-            disable_notification=True,
-        )
-    else:
-        await _send_sticker(message, container, "start_old_user_sticker")
-    await message.answer(
-        container.catalog.get("start_features"),
-        parse_mode="Markdown",
+    sticker_key = "start_new_user_sticker" if outcome.result is StartResult.NEW else "start_old_user_sticker"
+    await _send_sticker(
+        message,
+        container,
+        sticker_key,
         reply_markup=main_reply_keyboard(is_admin, outcome.user.auto_book_enabled),
-        disable_notification=True,
     )
     await send_main_menu(message, container)
 

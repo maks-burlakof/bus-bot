@@ -295,7 +295,8 @@ STATIC_MESSAGES: dict[str, tuple[str, ...]] = {
     "autobook_need_passenger": ("Чтобы включить автобронирование, сначала укажи пассажира.",),
     "autobook_setup_cancelled": ("Настройка отменена",),
     "autobook_cancelled": ("Настройка отменена. Продолжить можно в разделе «🤖 Автобронирование».",),
-    "autobook_code_resent": ("Код отправлен ещё раз",),
+    "autobook_code_resent": ("Запроси новый код на сайте и пришли его сюда",),
+    "autobook_code_again": ("Код не пришёл? Запроси новый на сайте Atlasbus и пришли его сюда.",),
     "autobook_cancel_success": ("Бронь отменена.",),
     "autobook_admin_tracks_disabled": (
         "Администратор изменил настройки автобронирования — часть маршруток больше не "
@@ -324,14 +325,14 @@ DYNAMIC_MESSAGES: dict[str, Callable[..., str]] = {
         )
         + "Прервать можно кнопкой ниже или командой /cancel."
     ),
-    "autobook_code_sent": lambda phone, code_length, next_message=0: (
-        f"<b>📩 Код отправлен на {phone}</b>\n\n"
-        f"Введи {code_length} цифры из SMS, чтобы подтвердить аккаунт.\n"
-        + (
-            f"Если код не пришёл, нажми «Отправить ещё раз» через {next_message} сек."
-            if next_message
-            else "Если код не пришёл, нажми «Отправить ещё раз»."
-        )
+    "autobook_code_sent": lambda phone: (
+        "<b>Шаг 1 из 2 · Аккаунт Atlasbus</b> 🔗\n\n"
+        f"Номер: {phone}\n\n"
+        "Atlasbus требует пройти reCAPTCHA для SMS, поэтому код нужно запросить на сайте:\n\n"
+        "1. Нажми «Открыть Atlasbus».\n"
+        f"2. Введи номер {phone} и нажми «Войти по SMS».\n"
+        "3. Получи код из SMS и отправь его сюда в бот. На сайте код вводить не нужно.\n\n"
+        "Прервать можно кнопкой ниже или командой /cancel."
     ),
     "autobook_rate_limited": lambda seconds: (
         f"⏳ Слишком много попыток входа. Попробуйте ещё раз через {_wait_phrase(seconds)}."
