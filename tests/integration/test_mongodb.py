@@ -33,8 +33,17 @@ async def test_mongodb_repositories() -> None:
         assert created.user_id == profile.user_id
         assert not created.auto_book_enabled
         assert created.auto_book_track_limit == 3
+        assert created.notify_limit == 10
+        assert created.track_limit == 10
         auto = await db.users.set_auto_book(profile.user_id, enabled=True, limit=5, now=clock.now())
         assert auto is not None and auto.auto_book_enabled and auto.auto_book_track_limit == 5
+        limited = await db.users.set_limits(
+            profile.user_id,
+            notify_limit=7,
+            track_limit=4,
+            now=clock.now(),
+        )
+        assert limited is not None and limited.notify_limit == 7 and limited.track_limit == 4
         assert (await db.users.get(profile.user_id)) is not None
         assert (await db.users.get_by_chat_id(profile.chat_id)) is not None
         assert await db.users.count() == 1
@@ -60,6 +69,8 @@ async def test_mongodb_repositories() -> None:
         assert decided is not None and decided.status is AccessRequestStatus.APPROVED
         await db.banned_users.add(profile.user_id, banned_by=999, now=clock.now())
         assert await db.banned_users.get(profile.user_id) is not None
+        assert await db.banned_users.remove(profile.user_id)
+        assert await db.banned_users.get(profile.user_id) is None
 
         await db.notifications.create(profile.user_id, clock.today() + timedelta(days=3), clock.now())
         assert await db.notifications.count_active() == 1

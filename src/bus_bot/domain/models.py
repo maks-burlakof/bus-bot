@@ -2,7 +2,11 @@ from dataclasses import dataclass
 from datetime import date, datetime, time
 from enum import StrEnum
 
-from bus_bot.domain.constants import DEFAULT_AUTO_BOOK_TRACK_LIMIT
+from bus_bot.domain.constants import (
+    DEFAULT_AUTO_BOOK_TRACK_LIMIT,
+    DEFAULT_NOTIFY_LIMIT,
+    DEFAULT_TRACK_LIMIT,
+)
 
 
 class UserRole(StrEnum):
@@ -72,6 +76,8 @@ class User:
     last_seen_at: datetime | None
     auto_book_enabled: bool = False
     auto_book_track_limit: int = DEFAULT_AUTO_BOOK_TRACK_LIMIT
+    notify_limit: int = DEFAULT_NOTIFY_LIMIT
+    track_limit: int = DEFAULT_TRACK_LIMIT
 
     @property
     def display_name(self) -> str:

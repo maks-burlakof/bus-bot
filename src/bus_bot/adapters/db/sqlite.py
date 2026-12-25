@@ -37,7 +37,7 @@ from bus_bot.domain.models import (
 _USER_COLUMNS = (
     "user_id, chat_id, username, first_name, last_name, language_code, "
     "is_active, role, timezone, created_at, updated_at, last_seen_at, "
-    "auto_book_enabled, auto_book_track_limit"
+    "auto_book_enabled, auto_book_track_limit, notify_limit, track_limit"
 )
 _NOTIFY_COLUMNS = "id, user_id, travel_date, status, created_at, notified_at"
 _TRACK_COLUMNS = (
@@ -271,6 +271,8 @@ def _user_from_row(row: aiosqlite.Row) -> User:
         last_seen_at=_dt(row["last_seen_at"]) if row["last_seen_at"] else None,
         auto_book_enabled=_bool(int(row["auto_book_enabled"])),
         auto_book_track_limit=int(row["auto_book_track_limit"]),
+        notify_limit=int(row["notify_limit"]),
+        track_limit=int(row["track_limit"]),
     )
 
 
@@ -290,6 +292,8 @@ def _user_from_prefixed(row: aiosqlite.Row, prefix: str) -> User:
         last_seen_at=_dt(row[f"{prefix}last_seen_at"]) if row[f"{prefix}last_seen_at"] else None,
         auto_book_enabled=_bool(int(row[f"{prefix}auto_book_enabled"])),
         auto_book_track_limit=int(row[f"{prefix}auto_book_track_limit"]),
+        notify_limit=int(row[f"{prefix}notify_limit"]),
+        track_limit=int(row[f"{prefix}track_limit"]),
     )
 
 
@@ -510,6 +514,20 @@ class SqliteUserRepository:
         )
         return await self.get(user_id)
 
+    async def set_limits(
+        self,
+        user_id: int,
+        *,
+        notify_limit: int,
+        track_limit: int,
+        now: datetime,
+    ) -> User | None:
+        await self._db.execute(
+            "UPDATE users SET notify_limit = ?, track_limit = ?, updated_at = ? WHERE user_id = ?",
+            (notify_limit, track_limit, _iso(now), user_id),
+        )
+        return await self.get(user_id)
+
     async def count(self) -> int:
         row = await self._db.fetch_one("SELECT COUNT(*) AS count FROM users")
         return int(row["count"]) if row else 0
@@ -661,6 +679,10 @@ class SqliteBannedUserRepository:
             raise RuntimeError("Failed to ban user")
         return banned
 
+    async def remove(self, user_id: int) -> bool:
+        count = await self._db.execute_rowcount("DELETE FROM banned_users WHERE user_id = ?", (user_id,))
+        return count > 0
+
 
 class SqliteNotifyRepository:
     def __init__(self, db: SqliteDatabase) -> None:
@@ -735,7 +757,8 @@ class SqliteNotifyRepository:
             "u.timezone AS u_timezone, u.created_at AS u_created_at, u.updated_at AS u_updated_at, "
             "u.last_seen_at AS u_last_seen_at, "
             "u.auto_book_enabled AS u_auto_book_enabled, "
-            "u.auto_book_track_limit AS u_auto_book_track_limit "
+            "u.auto_book_track_limit AS u_auto_book_track_limit, "
+            "u.notify_limit AS u_notify_limit, u.track_limit AS u_track_limit "
             "FROM notify_subscriptions n JOIN users u ON u.user_id = n.user_id "
             "WHERE n.status = 'active' AND n.travel_date <= ? AND u.is_active = 1 "
             "ORDER BY n.travel_date, n.id",
@@ -790,7 +813,8 @@ class SqliteTrackRepository:
             "u.timezone AS u_timezone, u.created_at AS u_created_at, u.updated_at AS u_updated_at, "
             "u.last_seen_at AS u_last_seen_at, "
             "u.auto_book_enabled AS u_auto_book_enabled, "
-            "u.auto_book_track_limit AS u_auto_book_track_limit "
+            "u.auto_book_track_limit AS u_auto_book_track_limit, "
+            "u.notify_limit AS u_notify_limit, u.track_limit AS u_track_limit "
             "FROM tracked_rides t JOIN users u ON u.user_id = t.user_id "
             "WHERE t.status = 'active' AND u.is_active = 1 "
             "ORDER BY t.travel_date, t.departure_time, t.id"

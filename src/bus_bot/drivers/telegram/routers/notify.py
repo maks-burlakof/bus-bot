@@ -8,7 +8,7 @@ from aiogram import Router
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, Message
 
-from bus_bot.domain.constants import MAX_NOTIFY_DATES
+from bus_bot.domain.constants import DEFAULT_NOTIFY_LIMIT
 from bus_bot.domain.errors import ProviderError
 from bus_bot.drivers.telegram.callbacks import NotifyCB
 from bus_bot.drivers.telegram.filters import AllowedUserFilter
@@ -34,12 +34,14 @@ router = Router(name="notify")
 
 async def start_add_notify(target: Message | CallbackQuery, container: Container) -> None:
     user_id = target.from_user.id if target.from_user else 0
+    user = await container.get_user(user_id)
+    limit = user.notify_limit if user is not None else DEFAULT_NOTIFY_LIMIT
     active = await container.list_notify(user_id)
-    if len(active) >= MAX_NOTIFY_DATES:
+    if len(active) >= limit:
         await show_screen(
             target,
             container,
-            container.catalog.dynamic("notify_exceeded")(MAX_NOTIFY_DATES),
+            container.catalog.dynamic("notify_exceeded")(limit),
             reply_markup=back_keyboard("notify" if active else "menu"),
             parse_mode=None,
         )
@@ -128,7 +130,7 @@ async def notify_on_date(
         await show_screen(
             callback,
             container,
-            container.catalog.dynamic("notify_exceeded")(MAX_NOTIFY_DATES),
+            container.catalog.dynamic("notify_exceeded")(outcome.limit),
             reply_markup=back_keyboard("notify"),
             parse_mode=None,
         )

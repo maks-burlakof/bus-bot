@@ -62,6 +62,15 @@ class UserRepository(Protocol):
         now: datetime,
     ) -> User | None: ...
 
+    async def set_limits(
+        self,
+        user_id: int,
+        *,
+        notify_limit: int,
+        track_limit: int,
+        now: datetime,
+    ) -> User | None: ...
+
     async def count(self) -> int: ...
 
 
@@ -115,6 +124,8 @@ class BannedUserRepository(Protocol):
     async def list_all(self) -> list[BannedUser]: ...
 
     async def add(self, user_id: int, *, banned_by: int | None, now: datetime) -> BannedUser: ...
+
+    async def remove(self, user_id: int) -> bool: ...
 
 
 class NotifyRepository(Protocol):

@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from enum import StrEnum
 
-from bus_bot.domain.constants import MAX_NOTIFY_DATES, NOTIFY_HORIZON_DAYS, TIME_DELTA_DAYS
+from bus_bot.domain.constants import DEFAULT_NOTIFY_LIMIT, NOTIFY_HORIZON_DAYS, TIME_DELTA_DAYS
 from bus_bot.domain.models import NotifySubscription, SystemStateKey, User
 from bus_bot.ports.clock import Clock
 from bus_bot.ports.database import Database
@@ -20,6 +20,7 @@ class AddNotifyResult(StrEnum):
 class AddNotifyOutcome:
     result: AddNotifyResult
     subscription: NotifySubscription | None = None
+    limit: int = DEFAULT_NOTIFY_LIMIT
 
 
 class AddNotifyDateUseCase:
@@ -28,15 +29,17 @@ class AddNotifyDateUseCase:
         self._clock = clock
 
     async def __call__(self, user_id: int, travel_date: date) -> AddNotifyOutcome:
+        user = await self._db.users.get(user_id)
+        limit = user.notify_limit if user is not None else DEFAULT_NOTIFY_LIMIT
         active = await self._db.notifications.list_active(user_id)
-        if len(active) >= MAX_NOTIFY_DATES:
-            return AddNotifyOutcome(AddNotifyResult.LIMIT_EXCEEDED)
+        if len(active) >= limit:
+            return AddNotifyOutcome(AddNotifyResult.LIMIT_EXCEEDED, limit=limit)
         if (travel_date - self._clock.today()).days <= TIME_DELTA_DAYS:
-            return AddNotifyOutcome(AddNotifyResult.BUSES_AVAILABLE)
+            return AddNotifyOutcome(AddNotifyResult.BUSES_AVAILABLE, limit=limit)
         if any(item.travel_date == travel_date for item in active):
-            return AddNotifyOutcome(AddNotifyResult.ALREADY_EXISTS)
+            return AddNotifyOutcome(AddNotifyResult.ALREADY_EXISTS, limit=limit)
         subscription = await self._db.notifications.create(user_id, travel_date, self._clock.now())
-        return AddNotifyOutcome(AddNotifyResult.ADDED, subscription)
+        return AddNotifyOutcome(AddNotifyResult.ADDED, subscription, limit=limit)
 
 
 class RemoveNotifyDateUseCase:

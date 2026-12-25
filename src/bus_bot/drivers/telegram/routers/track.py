@@ -11,11 +11,11 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from bus_bot.domain.cities import CITY_BY_ID
-from bus_bot.domain.constants import MAX_TRACKED_RIDES, TIME_DELTA_DAYS
+from bus_bot.domain.constants import TIME_DELTA_DAYS
 from bus_bot.domain.errors import ProviderError
 from bus_bot.domain.models import TrackedRide
 from bus_bot.drivers.telegram.callbacks import CityCB, TimeCB, TrackCB
-from bus_bot.drivers.telegram.filters import AdminFilter, AllowedUserFilter
+from bus_bot.drivers.telegram.filters import AllowedUserFilter
 from bus_bot.drivers.telegram.formatters import (
     format_date_long,
     format_date_recent,
@@ -84,7 +84,7 @@ async def start_add_track(target: Message | CallbackQuery, container: Container)
         await show_screen(
             target,
             container,
-            container.catalog.dynamic("track_exceeded")(MAX_TRACKED_RIDES),
+            container.catalog.dynamic("track_exceeded")(outcome.limit),
             reply_markup=back_keyboard("track"),
             parse_mode=None,
         )
@@ -268,7 +268,7 @@ async def time_callback(
         await show_screen(
             callback,
             container,
-            container.catalog.dynamic("track_exceeded")(MAX_TRACKED_RIDES),
+            container.catalog.dynamic("track_exceeded")(outcome.limit),
             reply_markup=back_keyboard("track"),
             parse_mode=None,
         )
@@ -336,8 +336,3 @@ async def run_test_track(
         parse_mode="Markdown",
         disable_web_page_preview=True,
     )
-
-
-@router.message(Command("test"), AdminFilter())
-async def test_track(message: Message, container: Container) -> None:
-    await run_test_track(message, container)

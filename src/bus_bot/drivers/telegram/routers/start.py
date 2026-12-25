@@ -12,7 +12,7 @@ from aiogram.types import Message
 
 from bus_bot import __version__
 from bus_bot.domain.models import User, UserRole
-from bus_bot.drivers.telegram.filters import AdminFilter, AllowedUserFilter, profile_from_message
+from bus_bot.drivers.telegram.filters import AllowedUserFilter, profile_from_message
 from bus_bot.drivers.telegram.helpers import (
     send_main_menu,
     send_main_menu_to_chat,
@@ -309,16 +309,7 @@ async def faq(message: Message, container: Container) -> None:
 
 @router.message(Command("extra"))
 async def extra(message: Message, container: Container) -> None:
-    is_admin = message.chat.id == container.settings.admin_chat_id
-    text = container.catalog.get("extra")
-    if is_admin:
-        text += container.catalog.get("extra_add_admin")
-    await message.answer(text, parse_mode="HTML", disable_notification=True)
-
-
-@router.message(Command("extra_admin"), AdminFilter())
-async def extra_admin(message: Message, container: Container) -> None:
-    await message.answer(container.catalog.get("extra_admin"), parse_mode="HTML", disable_notification=True)
+    await message.answer(container.catalog.get("extra"), parse_mode="HTML", disable_notification=True)
 
 
 @router.message(Command("secret"))

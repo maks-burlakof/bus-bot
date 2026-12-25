@@ -81,14 +81,20 @@ from bus_bot.use_cases.tracking import (
     TrackRidesJobUseCase,
 )
 from bus_bot.use_cases.users import (
+    ApproveUserUseCase,
     BanUserUseCase,
+    DenyUserUseCase,
+    GetAdminUserSummaryUseCase,
     GetStatisticsUseCase,
     GetUserOverviewUseCase,
     GetUserUseCase,
     IsUserActiveUseCase,
+    ListAdminUsersUseCase,
     ListUsersUseCase,
     SetAutoBookSettingsUseCase,
+    SetUserLimitsUseCase,
     StartUserUseCase,
+    UnbanUserUseCase,
 )
 
 logger = structlog.get_logger(__name__)
@@ -135,7 +141,13 @@ class Container:
         self.get_user = GetUserUseCase(db)
         self.is_user_active = IsUserActiveUseCase(db, admin_chat_id=settings.admin_chat_id)
         self.list_users = ListUsersUseCase(db)
+        self.list_admin_users = ListAdminUsersUseCase(db)
+        self.get_admin_user = GetAdminUserSummaryUseCase(db)
         self.ban_user = BanUserUseCase(db, clock, admin_chat_id=settings.admin_chat_id)
+        self.unban_user = UnbanUserUseCase(db, clock)
+        self.approve_user = ApproveUserUseCase(db, clock)
+        self.deny_user = DenyUserUseCase(db, clock, admin_chat_id=settings.admin_chat_id)
+        self.set_user_limits = SetUserLimitsUseCase(db, clock)
         self.set_autobook_settings = SetAutoBookSettingsUseCase(db, clock)
         self.request_access = RequestAccessUseCase(db, clock, notifier)
         self.resolve_access = ResolveAccessRequestUseCase(db, clock)

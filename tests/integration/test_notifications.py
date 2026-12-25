@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 from bus_bot.adapters.db.sqlite import SqliteDatabase
-from bus_bot.domain.constants import MAX_NOTIFY_DATES
+from bus_bot.domain.constants import DEFAULT_NOTIFY_LIMIT
 from bus_bot.domain.models import NotifyStatus, TelegramProfile
 from bus_bot.use_cases.notifications import (
     AddNotifyDateUseCase,
@@ -23,10 +23,11 @@ async def test_add_notify_date_limits_and_window(
     user: TelegramProfile,
 ) -> None:
     use_case = AddNotifyDateUseCase(db, clock)
-    for offset in range(MAX_NOTIFY_DATES):
+    for offset in range(DEFAULT_NOTIFY_LIMIT):
         await db.notifications.create(user.user_id, clock.today() + timedelta(days=30 + offset), clock.now())
     outcome = await use_case(user.user_id, clock.today() + timedelta(days=60))
     assert outcome.result is AddNotifyResult.LIMIT_EXCEEDED
+    assert outcome.limit == DEFAULT_NOTIFY_LIMIT
 
 
 async def test_add_notify_date_window(

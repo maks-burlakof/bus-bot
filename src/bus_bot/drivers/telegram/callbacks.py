@@ -53,12 +53,14 @@ class FavoriteCB(CallbackData, prefix="fav"):
 
 class AdminCB(CallbackData, prefix="admin"):
     action: str
+    page: int = 0
 
 
-class AutoBookCB(CallbackData, prefix="autobook"):
+class AdminUserCB(CallbackData, prefix="adminuser"):
     action: str
     user_id: int = 0
     value: int = 0
+    page: int = 0
 
 
 class AtlasCB(CallbackData, prefix="atlas"):
@@ -79,3 +81,5 @@ class AccessCB(CallbackData, prefix="access"):
 class ConfirmCB(CallbackData, prefix="confirm"):
     flow: str
     action: str
+    user_id: int = 0
+    page: int = 0

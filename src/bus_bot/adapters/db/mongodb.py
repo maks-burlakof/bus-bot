@@ -10,7 +10,11 @@ from pymongo.asynchronous.collection import AsyncCollection
 from pymongo.asynchronous.mongo_client import AsyncMongoClient
 from pymongo.errors import DuplicateKeyError
 
-from bus_bot.domain.constants import DEFAULT_AUTO_BOOK_TRACK_LIMIT
+from bus_bot.domain.constants import (
+    DEFAULT_AUTO_BOOK_TRACK_LIMIT,
+    DEFAULT_NOTIFY_LIMIT,
+    DEFAULT_TRACK_LIMIT,
+)
 from bus_bot.domain.models import (
     AccessRequest,
     AccessRequestStatus,
@@ -74,6 +78,8 @@ def _user(doc: Document) -> User:
         last_seen_at=_opt_dt(doc.get("last_seen_at")),
         auto_book_enabled=bool(doc.get("auto_book_enabled", False)),
         auto_book_track_limit=int(doc.get("auto_book_track_limit", DEFAULT_AUTO_BOOK_TRACK_LIMIT)),
+        notify_limit=int(doc.get("notify_limit", DEFAULT_NOTIFY_LIMIT)),
+        track_limit=int(doc.get("track_limit", DEFAULT_TRACK_LIMIT)),
     )
 
 
@@ -414,6 +420,8 @@ class MongoUserRepository:
             "last_seen_at": now,
             "auto_book_enabled": False,
             "auto_book_track_limit": DEFAULT_AUTO_BOOK_TRACK_LIMIT,
+            "notify_limit": DEFAULT_NOTIFY_LIMIT,
+            "track_limit": DEFAULT_TRACK_LIMIT,
         }
         await self.collection.update_one({"_id": profile.user_id}, {"$setOnInsert": document}, upsert=True)
         user = await self.get(profile.user_id)
@@ -466,6 +474,27 @@ class MongoUserRepository:
                 "$set": {
                     "auto_book_enabled": enabled,
                     "auto_book_track_limit": limit,
+                    "updated_at": now,
+                }
+            },
+            return_document=ReturnDocument.AFTER,
+        )
+        return _user(document) if document else None
+
+    async def set_limits(
+        self,
+        user_id: int,
+        *,
+        notify_limit: int,
+        track_limit: int,
+        now: datetime,
+    ) -> User | None:
+        document = await self.collection.find_one_and_update(
+            {"_id": user_id},
+            {
+                "$set": {
+                    "notify_limit": notify_limit,
+                    "track_limit": track_limit,
                     "updated_at": now,
                 }
             },
@@ -625,6 +654,10 @@ class MongoBannedUserRepository:
         if banned is None:
             raise RuntimeError("Failed to ban user")
         return banned
+
+    async def remove(self, user_id: int) -> bool:
+        result = await self.collection.delete_one({"_id": user_id})
+        return int(result.deleted_count) > 0
 
 
 class MongoNotifyRepository:

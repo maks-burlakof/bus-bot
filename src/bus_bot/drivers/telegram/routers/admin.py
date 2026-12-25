@@ -6,31 +6,37 @@ from typing import TYPE_CHECKING
 
 import structlog
 from aiogram import F, Router
-from aiogram.filters import Command, StateFilter
+from aiogram.exceptions import TelegramAPIError
+from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, Message, ReplyKeyboardMarkup
 
-from bus_bot.domain.constants import MAX_AUTO_BOOK_TRACK_LIMIT
-from bus_bot.domain.models import User
-from bus_bot.drivers.telegram.callbacks import AdminCB, AutoBookCB
-from bus_bot.drivers.telegram.filters import AdminFilter
+from bus_bot.domain.constants import MAX_AUTO_BOOK_TRACK_LIMIT, MAX_NOTIFY_LIMIT, MAX_TRACK_LIMIT
+from bus_bot.domain.models import User, UserRole
+from bus_bot.drivers.telegram.callbacks import AdminCB, AdminUserCB
 from bus_bot.drivers.telegram.helpers import (
     ensure_admin_callback,
     format_access_request,
+    format_admin_user_settings,
     format_database_view,
     format_system_status,
-    format_users_list,
+    format_users_page,
+    paginate_user_pages,
+    send_approved_welcome,
     send_main_menu,
 )
 from bus_bot.drivers.telegram.keyboards import (
+    access_reply_keyboard,
     access_requests_keyboard,
     admin_keyboard,
-    autobook_keyboard,
+    admin_user_keyboard,
     back_keyboard,
     confirm_keyboard,
     db_keyboard,
     invites_keyboard,
+    main_reply_keyboard,
     system_keyboard,
+    users_keyboard,
 )
 from bus_bot.drivers.telegram.routers.track import run_test_track
 from bus_bot.drivers.telegram.screen import (
@@ -40,7 +46,8 @@ from bus_bot.drivers.telegram.screen import (
     show_screen,
     state_screen_prompt,
 )
-from bus_bot.drivers.telegram.states import AnnouncementStates, AutoBookStates, BanStates, ExitStates
+from bus_bot.drivers.telegram.states import AnnouncementStates, ExitStates
+from bus_bot.use_cases.users import AdminUserSummary
 
 if TYPE_CHECKING:
     from bus_bot.bootstrap import Container
@@ -48,60 +55,184 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 router = Router(name="admin")
 
-
-def _autobook_card(user: User, container: Container) -> tuple[str, InlineKeyboardMarkup]:
-    text = container.catalog.dynamic("autobook_card")(
-        escape(user.display_name),
-        user.user_id,
-        user.auto_book_enabled,
-        user.auto_book_track_limit,
-        MAX_AUTO_BOOK_TRACK_LIMIT,
-    )
-    return text, autobook_keyboard(user)
+_USER_CONFIRM_LABELS = {
+    "ban": "✅ Да, забанить",
+    "unban": "✅ Да, разбанить",
+    "approve": "✅ Да, одобрить",
+    "deny": "✅ Да, запретить доступ",
+}
 
 
-async def _show_autobook_user(
-    target: Message | CallbackQuery,
+async def _safe_notify(
     container: Container,
     user: User,
-) -> Screen:
-    text, keyboard = _autobook_card(user, container)
-    return await show_screen(target, container, text, reply_markup=keyboard, parse_mode="HTML")
-
-
-async def _render_autobook_user(screen: Screen, container: Container, user: User) -> None:
-    text, keyboard = _autobook_card(user, container)
-    await screen.show(text, reply_markup=keyboard, parse_mode="HTML")
-
-
-async def _autobook_start(
-    target: Message | CallbackQuery,
-    container: Container,
-    state: FSMContext,
+    text: str,
+    *,
+    reply_markup: ReplyKeyboardMarkup | None = None,
 ) -> None:
-    await state_screen_prompt(
-        target,
-        container,
-        state,
-        container.catalog.get("autobook_request"),
-        reply_markup=back_keyboard("admin", text="❌ Отмена"),
+    with contextlib.suppress(TelegramAPIError):
+        await container.bot.send_message(user.chat_id, text, reply_markup=reply_markup)
+
+
+async def render_user_settings_screen(
+    screen: Screen,
+    container: Container,
+    user_id: int,
+    *,
+    page: int = 0,
+) -> None:
+    summary = await container.get_admin_user(user_id)
+    if summary is None:
+        await screen.show(
+            container.catalog.get("no_records"),
+            reply_markup=back_keyboard("admin"),
+            parse_mode=None,
+        )
+        return
+    await screen.show(
+        format_admin_user_settings(summary),
+        reply_markup=admin_user_keyboard(summary, page=page),
         parse_mode="HTML",
     )
-    await state.set_state(AutoBookStates.waiting_for_user_id)
 
 
-async def show_admin_panel(target: Message | CallbackQuery, container: Container) -> None:
-    text = container.catalog.get("admin_panel") + "\n\n" + container.catalog.get("extra_admin")
-    await show_screen(target, container, text, reply_markup=admin_keyboard(), parse_mode="HTML")
-
-
-async def _show_users(target: Message | CallbackQuery, container: Container) -> None:
-    users = await container.list_users()
+async def show_user_settings(
+    target: Message | CallbackQuery,
+    container: Container,
+    user_id: int,
+    *,
+    page: int = 0,
+) -> None:
+    summary = await container.get_admin_user(user_id)
+    if summary is None:
+        await show_screen(
+            target,
+            container,
+            container.catalog.get("no_records"),
+            reply_markup=back_keyboard("admin"),
+            parse_mode=None,
+        )
+        return
     await show_screen(
         target,
         container,
-        format_users_list(users),
-        reply_markup=back_keyboard("admin"),
+        format_admin_user_settings(summary),
+        reply_markup=admin_user_keyboard(summary, page=page),
+        parse_mode="HTML",
+    )
+
+
+async def _show_user_confirm(
+    target: Message | CallbackQuery,
+    container: Container,
+    summary: AdminUserSummary,
+    kind: str,
+    page: int,
+) -> None:
+    user = summary.user
+    text = container.catalog.get(f"admin_confirm_{kind}") % escape(user.display_name)
+    keyboard = confirm_keyboard(
+        f"user_{kind}",
+        _USER_CONFIRM_LABELS[kind],
+        "❌ Отмена",
+        user_id=user.user_id,
+        page=page,
+    )
+    await show_screen(target, container, text, reply_markup=keyboard, parse_mode="HTML")
+
+
+async def execute_user_status_action(
+    container: Container,
+    *,
+    flow: str,
+    user_id: int,
+    admin_id: int,
+) -> str | None:
+    user = await container.get_user(user_id)
+    if user is None:
+        return container.catalog.get("no_records")
+    if flow == "user_ban":
+        banned = await container.ban_user(user_id, banned_by=admin_id)
+        if banned is None:
+            return container.catalog.get("ban_admin_protected")
+        await _safe_notify(container, banned, container.catalog.get("user_admin_banned_notify"))
+        return None
+    if flow == "user_unban":
+        unbanned = await container.unban_user(user_id)
+        if unbanned is None:
+            return container.catalog.get("admin_user_unavailable")
+        is_admin = unbanned.role is UserRole.ADMIN or unbanned.chat_id == container.settings.admin_chat_id
+        await _safe_notify(
+            container,
+            unbanned,
+            container.catalog.get("user_admin_unbanned_notify"),
+            reply_markup=main_reply_keyboard(is_admin, unbanned.auto_book_enabled),
+        )
+        return None
+    if flow == "user_approve":
+        approved = await container.approve_user(user_id, admin_id=admin_id)
+        if approved is None:
+            return container.catalog.get("admin_user_unavailable")
+        with contextlib.suppress(TelegramAPIError):
+            await send_approved_welcome(
+                approved.chat_id,
+                approved.user_id,
+                container,
+                first_name=approved.first_name,
+            )
+        return None
+    if flow == "user_deny":
+        was_active = user.is_active
+        denied = await container.deny_user(user_id, admin_id=admin_id)
+        if denied is None:
+            return container.catalog.get("admin_user_unavailable")
+        text_key = "access_admin_revoked" if was_active else "access_rejected"
+        await _safe_notify(
+            container,
+            denied,
+            container.catalog.get(text_key),
+            reply_markup=access_reply_keyboard(),
+        )
+        return None
+    return container.catalog.get("no_records")
+
+
+async def show_admin_panel(target: Message | CallbackQuery, container: Container) -> None:
+    await show_screen(
+        target,
+        container,
+        container.catalog.get("admin_panel"),
+        reply_markup=admin_keyboard(),
+        parse_mode="HTML",
+    )
+
+
+async def _show_users(
+    target: Message | CallbackQuery,
+    container: Container,
+    *,
+    page: int = 0,
+) -> None:
+    summaries = await container.list_admin_users()
+    total = len(summaries)
+    active = sum(1 for item in summaries if item.user.is_active and not item.is_banned)
+    pages = paginate_user_pages(summaries)
+    total_pages = len(pages)
+    page = max(0, min(page, total_pages - 1))
+    body, page_summaries = pages[page]
+    text = format_users_page(
+        body,
+        page=page,
+        total_pages=total_pages,
+        total_users=total,
+        active_users=active,
+    )
+    entries = [(item.user.user_id, item.user.display_name) for item in page_summaries]
+    await show_screen(
+        target,
+        container,
+        text,
+        reply_markup=users_keyboard(page, total_pages, entries),
         parse_mode="HTML",
     )
 
@@ -177,17 +308,6 @@ async def _create_invites(
     await show_screen(target, container, text, reply_markup=invites_keyboard(), parse_mode="HTML")
 
 
-def _count_from_command(message: Message, default: int = 10) -> int:
-    parts = (message.text or "").split()
-    if len(parts) < 2:
-        return default
-    try:
-        value = int(parts[1])
-    except ValueError:
-        return default
-    return value if 1 <= value <= 100 else default
-
-
 async def _show_system(target: Message | CallbackQuery, container: Container) -> None:
     state = await container.system_status()
     text = format_system_status(state, container.clock.now())
@@ -206,24 +326,6 @@ async def _notify_autobook_disabled(
             user.chat_id,
             container.catalog.get("autobook_admin_tracks_disabled"),
         )
-
-
-async def _ban_start(
-    target: Message | CallbackQuery,
-    container: Container,
-    state: FSMContext,
-) -> None:
-    users = await container.list_users()
-    text = container.catalog.get("ban_user_request") + "\n\n" + format_users_list(users)
-    await state_screen_prompt(
-        target,
-        container,
-        state,
-        text,
-        reply_markup=back_keyboard("admin", text="❌ Отмена"),
-        parse_mode="HTML",
-    )
-    await state.set_state(BanStates.waiting_for_user_id)
 
 
 async def _announcement_start(
@@ -276,104 +378,6 @@ async def complete_exit(screen: Screen, container: Container) -> None:
     await container.dispatcher.stop_polling()
 
 
-@router.message(Command("admin"), AdminFilter())
-async def admin_command(message: Message, container: Container) -> None:
-    await show_admin_panel(message, container)
-
-
-@router.message(Command("users"), AdminFilter())
-async def users_command(message: Message, container: Container) -> None:
-    await _show_users(message, container)
-
-
-@router.message(Command("access_requests"), AdminFilter())
-async def access_requests_command(message: Message, container: Container) -> None:
-    await show_access_requests(message, container)
-
-
-@router.message(Command("db"), AdminFilter())
-async def db_command(message: Message, container: Container) -> None:
-    text = message.text or ""
-    include_inactive = "-full" in text or "-f" in text
-    await _show_db(message, container, include_inactive)
-
-
-@router.message(Command("invite_codes"), AdminFilter())
-async def invite_codes_command(message: Message, container: Container) -> None:
-    await _show_invites(message, container)
-
-
-@router.message(Command("invite_codes_create"), AdminFilter())
-async def invite_codes_create_command(message: Message, container: Container) -> None:
-    await _create_invites(message, container, count=_count_from_command(message))
-
-
-@router.message(Command("invite_codes_prune"), AdminFilter())
-async def invite_codes_prune_command(message: Message, container: Container) -> None:
-    await _create_invites(message, container, count=_count_from_command(message), prune=True)
-
-
-@router.message(Command("system"), AdminFilter())
-async def system_command(message: Message, container: Container) -> None:
-    await _show_system(message, container)
-
-
-@router.message(Command("announcement"), AdminFilter())
-async def announcement_command(message: Message, state: FSMContext, container: Container) -> None:
-    await _announcement_start(message, container, state)
-
-
-@router.message(Command("announcement_auto"), AdminFilter())
-async def announcement_auto_command(message: Message, container: Container) -> None:
-    await show_screen(
-        message,
-        container,
-        container.catalog.get("not_implemented"),
-        reply_markup=back_keyboard("admin"),
-        parse_mode=None,
-    )
-
-
-@router.message(Command("ban"), AdminFilter())
-async def ban_command(message: Message, state: FSMContext, container: Container) -> None:
-    await _ban_start(message, container, state)
-
-
-@router.message(Command("autobook"), AdminFilter())
-async def autobook_command(message: Message, state: FSMContext, container: Container) -> None:
-    parts = (message.text or "").split()
-    if len(parts) > 1:
-        try:
-            user_id = int(parts[1])
-        except ValueError:
-            await show_screen(
-                message,
-                container,
-                container.catalog.get("incorrect_int"),
-                reply_markup=back_keyboard("admin"),
-                parse_mode=None,
-            )
-            return
-        user = await container.get_user(user_id)
-        if user is None:
-            await show_screen(
-                message,
-                container,
-                container.catalog.get("autobook_user_not_found"),
-                reply_markup=back_keyboard("admin"),
-                parse_mode=None,
-            )
-            return
-        await _show_autobook_user(message, container, user)
-        return
-    await _autobook_start(message, container, state)
-
-
-@router.message(Command("exit"), AdminFilter())
-async def exit_command(message: Message, state: FSMContext, container: Container) -> None:
-    await _exit_start(message, container, state)
-
-
 async def _show_state_error(
     message: Message,
     container: Container,
@@ -392,115 +396,8 @@ async def _show_state_error(
     await remember_screen(state, screen)
 
 
-@router.message(StateFilter(BanStates.waiting_for_user_id), F.text)
-async def ban_user_id(message: Message, state: FSMContext, container: Container) -> None:
-    if message.text == "/cancel":
-        screen = await screen_from_state(message, container, state)
-        await state.clear()
-        await screen.show(
-            container.catalog.get("cancel"),
-            reply_markup=back_keyboard("admin"),
-            parse_mode=None,
-        )
-        return
-    try:
-        user_id = int((message.text or "").strip())
-    except ValueError:
-        users = await container.list_users()
-        prompt = container.catalog.get("ban_user_request") + "\n\n" + format_users_list(users)
-        await _show_state_error(
-            message,
-            container,
-            state,
-            container.catalog.get("incorrect_int"),
-            prompt,
-            parse_mode="HTML",
-        )
-        return
-    screen = await screen_from_state(message, container, state)
-    user = await container.get_user(user_id)
-    if user is None:
-        users = await container.list_users()
-        prompt = container.catalog.get("ban_user_request") + "\n\n" + format_users_list(users)
-        await _show_state_error(
-            message,
-            container,
-            state,
-            container.catalog.get("no_records"),
-            prompt,
-            parse_mode="HTML",
-        )
-        return
-    banned = await container.ban_user(
-        user_id,
-        banned_by=message.from_user.id if message.from_user else None,
-    )
-    await state.clear()
-    if banned is None:
-        await screen.show(
-            container.catalog.get("ban_admin_protected"),
-            reply_markup=back_keyboard("admin"),
-            parse_mode=None,
-        )
-        return
-    username = f"@{user.username}" if user.username else " "
-    await screen.show(
-        container.catalog.get("ban_user_banned") % username,
-        reply_markup=back_keyboard("admin"),
-        parse_mode=None,
-    )
-
-
-@router.message(StateFilter(AutoBookStates.waiting_for_user_id), F.text)
-async def autobook_user_id(message: Message, state: FSMContext, container: Container) -> None:
-    if message.text == "/cancel":
-        screen = await screen_from_state(message, container, state)
-        await state.clear()
-        await screen.show(
-            container.catalog.get("cancel"),
-            reply_markup=back_keyboard("admin"),
-            parse_mode=None,
-        )
-        return
-    try:
-        user_id = int((message.text or "").strip())
-    except ValueError:
-        await _show_state_error(
-            message,
-            container,
-            state,
-            container.catalog.get("incorrect_int"),
-            container.catalog.get("autobook_request"),
-            parse_mode="HTML",
-        )
-        return
-    user = await container.get_user(user_id)
-    if user is None:
-        await _show_state_error(
-            message,
-            container,
-            state,
-            container.catalog.get("autobook_user_not_found"),
-            container.catalog.get("autobook_request"),
-            parse_mode="HTML",
-        )
-        return
-    screen = await screen_from_state(message, container, state)
-    await state.clear()
-    await _render_autobook_user(screen, container, user)
-
-
 @router.message(StateFilter(AnnouncementStates.waiting_for_text), F.text)
 async def announcement_text(message: Message, state: FSMContext, container: Container) -> None:
-    if message.text == "/cancel":
-        screen = await screen_from_state(message, container, state)
-        await state.clear()
-        await screen.show(
-            container.catalog.get("cancel"),
-            reply_markup=back_keyboard("admin"),
-            parse_mode=None,
-        )
-        return
     text = message.text or ""
     preview = (
         container.catalog.get("announcement_confirm") + "\n\n" + container.catalog.get("announcement_preview") % text
@@ -566,15 +463,7 @@ async def admin_callback(
     if action == "users":
         await state.clear()
         await callback.answer()
-        await _show_users(callback, container)
-        return
-    if action == "ban":
-        await callback.answer()
-        await _ban_start(callback, container, state)
-        return
-    if action == "autobook":
-        await callback.answer()
-        await _autobook_start(callback, container, state)
+        await _show_users(callback, container, page=callback_data.page)
         return
     if action == "access":
         await state.clear()
@@ -634,48 +523,87 @@ async def admin_callback(
     await callback.answer(container.catalog.get("no_records"))
 
 
-@router.callback_query(AutoBookCB.filter())
-async def autobook_callback(
+@router.callback_query(AdminUserCB.filter())
+async def admin_user_callback(
     callback: CallbackQuery,
-    callback_data: AutoBookCB,
+    callback_data: AdminUserCB,
     container: Container,
 ) -> None:
     if not await ensure_admin_callback(callback, container):
         return
-    user = await container.get_user(callback_data.user_id)
-    if user is None:
-        await callback.answer(container.catalog.get("autobook_user_not_found"), show_alert=True)
-        return
     action = callback_data.action
-    if action == "back":
+    page = max(0, callback_data.page)
+    if action == "back_list":
         await callback.answer()
-        await show_admin_panel(callback, container)
+        await _show_users(callback, container, page=page)
         return
-    if action == "toggle":
+    summary = await container.get_admin_user(callback_data.user_id)
+    if summary is None:
+        await callback.answer(container.catalog.get("no_records"), show_alert=True)
+        return
+    user = summary.user
+    if action == "open":
+        await callback.answer()
+        await show_user_settings(callback, container, user.user_id, page=page)
+        return
+    if action in {"limit_notify", "limit_track", "limit_autobook"}:
+        value = callback_data.value
+        changed = False
+        if action == "limit_notify":
+            new_limit = max(0, min(MAX_NOTIFY_LIMIT, user.notify_limit + value))
+            if new_limit != user.notify_limit:
+                await container.set_user_limits(
+                    user.user_id,
+                    notify_limit=new_limit,
+                    track_limit=user.track_limit,
+                )
+                changed = True
+        elif action == "limit_track":
+            new_limit = max(0, min(MAX_TRACK_LIMIT, user.track_limit + value))
+            if new_limit != user.track_limit:
+                await container.set_user_limits(
+                    user.user_id,
+                    notify_limit=user.notify_limit,
+                    track_limit=new_limit,
+                )
+                changed = True
+        else:
+            new_limit = max(
+                0,
+                min(MAX_AUTO_BOOK_TRACK_LIMIT, user.auto_book_track_limit + value),
+            )
+            if new_limit != user.auto_book_track_limit:
+                updated = await container.set_autobook_settings(
+                    user.user_id,
+                    enabled=user.auto_book_enabled,
+                    limit=new_limit,
+                )
+                if updated is not None:
+                    await _notify_autobook_disabled(container, updated.user, updated.disabled_track_ids)
+                changed = True
+        if changed:
+            await callback.answer(container.catalog.get("updated"))
+        else:
+            await callback.answer()
+        await show_user_settings(callback, container, user.user_id, page=page)
+        return
+    if action == "autobook_toggle":
         updated = await container.set_autobook_settings(
             user.user_id,
             enabled=not user.auto_book_enabled,
             limit=user.auto_book_track_limit,
         )
         if updated is not None:
-            user = updated.user
-            await _notify_autobook_disabled(container, user, updated.disabled_track_ids)
-    elif action == "limit":
-        new_limit = min(
-            MAX_AUTO_BOOK_TRACK_LIMIT,
-            max(0, user.auto_book_track_limit + callback_data.value),
-        )
-        if new_limit != user.auto_book_track_limit:
-            updated = await container.set_autobook_settings(
-                user.user_id,
-                enabled=user.auto_book_enabled,
-                limit=new_limit,
-            )
-            if updated is not None:
-                user = updated.user
-                await _notify_autobook_disabled(container, user, updated.disabled_track_ids)
-    else:
-        await callback.answer()
+            await _notify_autobook_disabled(container, updated.user, updated.disabled_track_ids)
+        await callback.answer(container.catalog.get("updated"))
+        await show_user_settings(callback, container, user.user_id, page=page)
         return
-    await callback.answer(container.catalog.get("updated"))
-    await _show_autobook_user(callback, container, user)
+    if action.startswith("ask_"):
+        kind = action.removeprefix("ask_")
+        if kind not in _USER_CONFIRM_LABELS:
+            await callback.answer(container.catalog.get("no_records"))
+            return
+        await callback.answer()
+        await _show_user_confirm(callback, container, summary, kind, page)
+        return
+    await callback.answer(container.catalog.get("no_records"))

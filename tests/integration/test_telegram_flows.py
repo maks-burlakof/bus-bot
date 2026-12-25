@@ -25,8 +25,8 @@ from bus_bot.domain.models import AtlasAccountStatus, AutoBookOrderStatus, Teleg
 from bus_bot.drivers.telegram.callbacks import (
     AccessCB,
     AdminCB,
+    AdminUserCB,
     AtlasCB,
-    AutoBookCB,
     AutoBookOrderCB,
     CalendarCB,
     CityCB,
@@ -74,6 +74,8 @@ def bot_blueprint() -> Blueprint:
     blueprint = default_blueprint()
     admin = blueprint.add_user(first_name="Admin", username="admin", id=999999)
     blueprint.add_private_chat(admin)
+    victim = blueprint.add_user(first_name="Victim", username="victim", id=777778)
+    blueprint.add_private_chat(victim)
     return blueprint
 
 
@@ -585,10 +587,14 @@ async def test_fallback_natural_language(bot_user, bot_chat, app_container: Cont
 
 async def test_admin_flow(bot_user, bot_chat, app_container: Container) -> None:
     await _seed_user(app_container, bot_user, bot_chat)
-    await bot_user.send("/admin")
+    await bot_user.send("🛠 Админ")
     assert any("Администрирование" in text for text in _texts(bot_chat))
+    assert bot_chat.messages[-1].text is not None
+    assert "Выбери раздел" in bot_chat.messages[-1].text
+    assert "/" not in bot_chat.messages[-1].text
     await bot_user.click(AdminCB(action="users").pack())
-    assert any("Зарегистрированные пользователи" in text for text in _texts(bot_chat))
+    assert any("Пользователи" in text and "стр. 1/1" in text for text in _texts(bot_chat))
+    assert any("Всего: 1" in text for text in _texts(bot_chat))
     await bot_user.click(MenuCB(action="admin").pack())
     await bot_user.click(AdminCB(action="access").pack())
     assert any("Новых заявок" in text for text in _texts(bot_chat))
@@ -623,9 +629,9 @@ async def test_start_extra_commands(bot_user, bot_chat, app_container: Container
     await bot_user.send("/faq")
     assert any("Часто задаваемые вопросы" in text for text in _texts(bot_chat))
     await bot_user.send("/extra")
-    assert any("дополнительные возможности" in text for text in _texts(bot_chat))
-    await bot_user.send("/extra_admin")
-    assert any("Пользователи" in text for text in _texts(bot_chat))
+    extra_texts = _texts(bot_chat)
+    assert any("дополнительные возможности" in text for text in extra_texts)
+    assert not any("/extra_admin" in text for text in extra_texts)
     await bot_user.send("/menu")
     assert any("Главное меню" in text for text in _texts(bot_chat))
     await bot_user.send("/secret")
@@ -637,36 +643,148 @@ async def test_start_extra_commands(bot_user, bot_chat, app_container: Container
     assert len(_texts(bot_chat)) > before
 
 
-async def test_admin_commands(bot_user, bot_chat, app_container: Container) -> None:
+async def test_admin_panel_buttons(bot_user, bot_chat, app_container: Container) -> None:
     await _seed_user(app_container, bot_user, bot_chat)
-    checks = [
-        ("/users", "Зарегистрированные пользователи"),
-        ("/access_requests", "Новых заявок"),
-        ("/db", "База данных"),
-        ("/db -f", "полностью"),
-        ("/invite_codes", "пригласительные"),
-        ("/invite_codes_create", "сгенерированы"),
-        ("/invite_codes_prune 3", "архив"),
-        ("/system", "Система"),
-    ]
-    for command, marker in checks:
-        await bot_user.send(command)
-        assert any(marker.lower() in text.lower() for text in _texts(bot_chat)), command
-    victim = make_profile(user_id=777777, username="victim")
+    await bot_user.send("🛠 Админ")
+    await bot_user.click(AdminCB(action="users").pack())
+    assert any("Пользователи" in text for text in _texts(bot_chat))
+    await bot_user.click(MenuCB(action="admin").pack())
+    await bot_user.click(AdminCB(action="access").pack())
+    assert any("Новых заявок" in text for text in _texts(bot_chat))
+    await bot_user.click(MenuCB(action="admin").pack())
+    await bot_user.click(AdminCB(action="db").pack())
+    assert any("База данных:" in text for text in _texts(bot_chat))
+    await bot_user.click(AdminCB(action="db_full").pack())
+    assert any("База данных (полностью)" in text for text in _texts(bot_chat))
+    await bot_user.click(MenuCB(action="admin").pack())
+    await bot_user.click(AdminCB(action="invites").pack())
+    assert any("пригласительные" in text.lower() for text in _texts(bot_chat))
+    await bot_user.click(AdminCB(action="invites_create").pack())
+    assert any("сгенерированы" in text for text in _texts(bot_chat))
+    await bot_user.click(AdminCB(action="invites_prune").pack())
+    assert any("архив" in text for text in _texts(bot_chat))
+    await bot_user.click(MenuCB(action="admin").pack())
+    await bot_user.click(AdminCB(action="system").pack())
+    assert any("Система" in text for text in _texts(bot_chat))
+
+    victim = make_profile(user_id=777778, username="victim")
     await app_container.db.users.create(
         victim,
         role=UserRole.USER,
         timezone="Europe/Minsk",
         now=app_container.clock.now(),
     )
-    await bot_user.send("/ban")
-    await bot_user.send(str(victim.user_id))
+    await bot_user.click(MenuCB(action="admin").pack())
+    await bot_user.click(AdminCB(action="users").pack())
+    await bot_user.click(AdminUserCB(action="open", user_id=victim.user_id, page=0).pack())
+    assert any("Настройки пользователя" in text for text in _texts(bot_chat))
+    await bot_user.click(AdminUserCB(action="ask_ban", user_id=victim.user_id, page=0).pack())
+    assert any("Забанить пользователя" in text for text in _texts(bot_chat))
+    await bot_user.click(ConfirmCB(flow="user_ban", action="yes", user_id=victim.user_id, page=0).pack())
     user = await app_container.db.users.get(victim.user_id)
     assert user is not None and not user.is_active
     assert await app_container.db.banned_users.get(victim.user_id) is not None
 
 
-async def test_admin_autobook_settings(bot_user, bot_chat, app_container: Container) -> None:
+async def test_admin_text_commands_removed(bot_user, bot_chat, app_container: Container) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    await bot_user.send("🛠 Админ")
+    assert any("Администрирование" in text for text in _texts(bot_chat))
+    commands = (
+        "/admin",
+        "/users",
+        "/access_requests",
+        "/db -f",
+        "/invite_codes",
+        "/invite_codes_create",
+        "/invite_codes_prune 3",
+        "/system",
+        "/ban",
+        "/autobook 777777",
+        "/announcement",
+        "/exit",
+        "/test",
+        "/extra_admin",
+    )
+    for command in commands:
+        before = len(_texts(bot_chat))
+        await bot_user.send(command)
+        new_texts = _texts(bot_chat)[before:]
+        assert not any(
+            marker in text
+            for text in new_texts
+            for marker in (
+                "Администрирование",
+                "Пользователи",
+                "База данных:",
+                "Доступные пригласительные",
+                "⚙️ *Система*",
+                "Новых заявок",
+                "сгенерированы",
+                "архив",
+            )
+        ), command
+
+
+async def test_admin_users_pagination_and_details(
+    bot_user,
+    bot_chat,
+    app_container: Container,
+) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    now = app_container.clock.now()
+    for index in range(11):
+        user_id = 700000 + index
+        profile = make_profile(user_id=user_id, username=f"user{index}")
+        await app_container.db.users.create(
+            profile,
+            role=UserRole.USER,
+            timezone="Europe/Minsk",
+            now=now,
+            is_active=index != 10,
+        )
+    travel_date = app_container.clock.today() + timedelta(days=2)
+    await app_container.db.notifications.create(700000, travel_date, now)
+    await app_container.db.tracks.create(700000, travel_date, "Витебск", "Минск", time(4, 30), now)
+    await app_container.db.favorites.add(700000, "Витебск", "Минск", None, now)
+
+    await bot_user.send("🛠 Админ")
+    await bot_user.click(AdminCB(action="users").pack())
+    page1 = bot_chat.messages[-1].text
+    assert page1 is not None
+    assert "Пользователи" in page1
+    assert "стр. 1/3" in page1
+    assert "Всего: 12 · активных: 11" in page1
+    assert "🟢 Активные" in page1
+    assert "700000" in page1
+    assert "Сейчас: 🔔 1 · 🚌 1 · ⭐ 1" in page1
+    assert "Лимиты: 🚌 10 · 🔔 10" in page1
+    assert "с 05.12.2026" in page1
+    assert len(page1) <= 4096
+
+    await bot_user.click(AdminCB(action="users", page=1).pack())
+    page2 = bot_chat.messages[-1].text
+    assert page2 is not None
+    assert "стр. 2/3" in page2
+    assert "700004" in page2
+    assert "700000" not in page2
+    assert len(page2) <= 4096
+
+    await bot_user.click(AdminCB(action="users", page=2).pack())
+    page3 = bot_chat.messages[-1].text
+    assert page3 is not None
+    assert "стр. 3/3" in page3
+    assert "700010" in page3
+    assert "⚪️ Без доступа" in page3
+    assert "⚪️ неактивен" in page3
+    assert len(page3) <= 4096
+
+
+async def test_admin_user_settings_limits_and_autobook(
+    bot_user,
+    bot_chat,
+    app_container: Container,
+) -> None:
     await _seed_user(app_container, bot_user, bot_chat)
     victim = make_profile(user_id=777778, username="victim")
     await app_container.db.users.create(
@@ -675,46 +793,46 @@ async def test_admin_autobook_settings(bot_user, bot_chat, app_container: Contai
         timezone="Europe/Minsk",
         now=app_container.clock.now(),
     )
-    await bot_user.send("/admin")
-    await bot_user.click(AdminCB(action="autobook").pack())
-    assert any("настроить автобронирование" in text for text in _texts(bot_chat))
-    await bot_user.send(str(victim.user_id))
-    assert any("Автобронирование" in text for text in _texts(bot_chat))
-    user = await app_container.db.users.get(victim.user_id)
-    assert user is not None and not user.auto_book_enabled and user.auto_book_track_limit == 3
+    await bot_user.send("🛠 Админ")
+    await bot_user.click(AdminCB(action="users").pack())
+    await bot_user.click(AdminUserCB(action="open", user_id=victim.user_id, page=0).pack())
+    assert any("Настройки пользователя" in text for text in _texts(bot_chat))
+    assert any("🔔 Напоминания: 10" in text for text in _texts(bot_chat))
+    assert any("🚌 Маршрутки: 10" in text for text in _texts(bot_chat))
+    messages_before = len(bot_chat.messages)
 
-    await bot_user.click(AutoBookCB(action="toggle", user_id=victim.user_id).pack())
+    await bot_user.click(AdminUserCB(action="limit_notify", user_id=victim.user_id, value=1, page=0).pack())
     user = await app_container.db.users.get(victim.user_id)
-    assert user is not None and user.auto_book_enabled and user.auto_book_track_limit == 3
-    await bot_user.click(AutoBookCB(action="limit", user_id=victim.user_id, value=1).pack())
+    assert user is not None and user.notify_limit == 11
+    await bot_user.click(AdminUserCB(action="limit_track", user_id=victim.user_id, value=-1, page=0).pack())
+    user = await app_container.db.users.get(victim.user_id)
+    assert user is not None and user.track_limit == 9
+    await bot_user.click(AdminUserCB(action="limit_autobook", user_id=victim.user_id, value=1, page=0).pack())
     user = await app_container.db.users.get(victim.user_id)
     assert user is not None and user.auto_book_track_limit == 4
-    await bot_user.click(AutoBookCB(action="limit", user_id=victim.user_id, value=-1).pack())
+    await bot_user.click(AdminUserCB(action="autobook_toggle", user_id=victim.user_id, page=0).pack())
+    user = await app_container.db.users.get(victim.user_id)
+    assert user is not None and user.auto_book_enabled
+    assert len(bot_chat.messages) == messages_before
+
+    await bot_user.click(AdminUserCB(action="back_list", page=0).pack())
+    assert any("Лимиты:" in text and "🤖 4" in text and "🚌 9" in text and "🔔 11" in text for text in _texts(bot_chat))
+
+    await bot_user.click(AdminUserCB(action="open", user_id=victim.user_id, page=0).pack())
+    await bot_user.click(AdminUserCB(action="autobook_toggle", user_id=victim.user_id, page=0).pack())
+    user = await app_container.db.users.get(victim.user_id)
+    assert user is not None and not user.auto_book_enabled
+    await bot_user.click(AdminUserCB(action="limit_autobook", user_id=victim.user_id, value=-1, page=0).pack())
     user = await app_container.db.users.get(victim.user_id)
     assert user is not None and user.auto_book_track_limit == 3
-    for _ in range(3):
-        await bot_user.click(AutoBookCB(action="limit", user_id=victim.user_id, value=-1).pack())
-    user = await app_container.db.users.get(victim.user_id)
-    assert user is not None and user.auto_book_track_limit == 0
-    await bot_user.click(AutoBookCB(action="limit", user_id=victim.user_id, value=-1).pack())
-    user = await app_container.db.users.get(victim.user_id)
-    assert user is not None and user.auto_book_track_limit == 0
-    await bot_user.click(AutoBookCB(action="limit", user_id=victim.user_id, value=1).pack())
-    user = await app_container.db.users.get(victim.user_id)
-    assert user is not None and user.auto_book_track_limit == 1
-
-    await bot_user.send(f"/autobook {victim.user_id}")
-    assert any("Лимит треков" in text for text in _texts(bot_chat))
-    await bot_user.click(AutoBookCB(action="back", user_id=victim.user_id).pack())
-    assert any("Администрирование" in text for text in _texts(bot_chat))
 
 
 async def test_admin_extra_callbacks(bot_user, bot_chat, app_container: Container) -> None:
     await _seed_user(app_container, bot_user, bot_chat)
-    await bot_user.send("/admin")
+    await bot_user.send("🛠 Админ")
     await bot_user.click(AdminCB(action="invites").pack())
     assert any("пригласительные" in text.lower() for text in _texts(bot_chat))
-    await bot_user.send("/admin")
+    await bot_user.send("🛠 Админ")
     await bot_user.click(AdminCB(action="announcement").pack())
     await bot_user.send("Текст объявления")
     assert not any(message.text == "Текст объявления" for message in bot_chat.messages)
@@ -724,7 +842,7 @@ async def test_admin_extra_callbacks(bot_user, bot_chat, app_container: Containe
     await bot_user.click(MenuCB(action="admin").pack())
     await bot_user.click(MenuCB(action="menu").pack())
     assert any("Главное меню" in text for text in _texts(bot_chat))
-    await bot_user.send("/admin")
+    await bot_user.send("🛠 Админ")
     await bot_user.click(AdminCB(action="exit").pack())
     await bot_user.send("нет")
     assert any(marker in text.lower() for text in _texts(bot_chat) for marker in ("отмен", "ладно", "отбой"))
@@ -732,18 +850,77 @@ async def test_admin_extra_callbacks(bot_user, bot_chat, app_container: Containe
 
 async def test_ban_errors_and_admin_protection(bot_user, bot_chat, app_container: Container) -> None:
     await _seed_user(app_container, bot_user, bot_chat)
-    await bot_user.send("/ban")
-    await bot_user.send("не число")
-    assert not any(message.text == "не число" for message in bot_chat.messages)
-    assert any("целое число" in text for text in _texts(bot_chat))
-    assert bot_chat.messages[-1].text is not None
-    assert "целое число" in bot_chat.messages[-1].text
-    await bot_user.send("/ban")
-    await bot_user.send(str(bot_user.user.id))
-    assert not any(message.text == str(bot_user.user.id) for message in bot_chat.messages)
-    assert any("броня" in text for text in _texts(bot_chat))
-    assert bot_chat.messages[-1].text is not None
-    assert "броня" in bot_chat.messages[-1].text
+    await bot_user.send("🛠 Админ")
+    assert await app_container.ban_user(bot_user.user.id, banned_by=bot_user.user.id) is None
+    assert await app_container.deny_user(bot_user.user.id, admin_id=bot_user.user.id) is None
+    user = await app_container.db.users.get(bot_user.user.id)
+    assert user is not None and user.is_active
+    assert await app_container.db.banned_users.get(bot_user.user.id) is None
+
+
+async def test_admin_user_status_confirmations_and_notifications(
+    bot_user,
+    bot_chat,
+    bot_env,
+    app_container: Container,
+) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    victim = make_profile(user_id=777778, username="victim")
+    await app_container.db.users.create(
+        victim,
+        role=UserRole.USER,
+        timezone="Europe/Minsk",
+        now=app_container.clock.now(),
+    )
+    victim_chat = bot_env.chat(victim.user_id)
+    await bot_user.send("🛠 Админ")
+    await bot_user.click(AdminCB(action="users").pack())
+    await bot_user.click(AdminUserCB(action="open", user_id=victim.user_id, page=0).pack())
+
+    await bot_user.click(AdminUserCB(action="ask_ban", user_id=victim.user_id, page=0).pack())
+    assert any("Забанить пользователя" in text for text in _texts(bot_chat))
+    await bot_user.click(ConfirmCB(flow="user_ban", action="no", user_id=victim.user_id, page=0).pack())
+    assert any("Настройки пользователя" in text for text in _texts(bot_chat))
+    assert await app_container.db.banned_users.get(victim.user_id) is None
+
+    await bot_user.click(AdminUserCB(action="ask_ban", user_id=victim.user_id, page=0).pack())
+    await bot_user.click(ConfirmCB(flow="user_ban", action="yes", user_id=victim.user_id, page=0).pack())
+    user = await app_container.db.users.get(victim.user_id)
+    assert user is not None and not user.is_active
+    assert await app_container.db.banned_users.get(victim.user_id) is not None
+    assert any("заблокировал доступ" in text for text in _texts(victim_chat))
+    assert any("забанен" in text for text in _texts(bot_chat))
+
+    await bot_user.click(AdminUserCB(action="ask_unban", user_id=victim.user_id, page=0).pack())
+    assert any("Разбанить пользователя" in text for text in _texts(bot_chat))
+    await bot_user.click(ConfirmCB(flow="user_unban", action="yes", user_id=victim.user_id, page=0).pack())
+    user = await app_container.db.users.get(victim.user_id)
+    assert user is not None and user.is_active
+    assert await app_container.db.banned_users.get(victim.user_id) is None
+    assert any("разблокировал доступ" in text for text in _texts(victim_chat))
+
+    await bot_user.click(AdminUserCB(action="ask_deny", user_id=victim.user_id, page=0).pack())
+    assert any("Запретить доступ" in text for text in _texts(bot_chat))
+    await bot_user.click(ConfirmCB(flow="user_deny", action="yes", user_id=victim.user_id, page=0).pack())
+    user = await app_container.db.users.get(victim.user_id)
+    assert user is not None and not user.is_active
+    assert any("запретил доступ" in text for text in _texts(victim_chat))
+
+    request = await app_container.db.access_requests.create(victim.user_id, app_container.clock.now())
+    await bot_user.click(AdminUserCB(action="back_list", page=0).pack())
+    await bot_user.click(AdminUserCB(action="open", user_id=victim.user_id, page=0).pack())
+    await bot_user.click(AdminUserCB(action="ask_deny", user_id=victim.user_id, page=0).pack())
+    await bot_user.click(ConfirmCB(flow="user_deny", action="yes", user_id=victim.user_id, page=0).pack())
+    decided = await app_container.db.access_requests.get(request.id)
+    assert decided is not None and decided.status.value == "rejected"
+    assert any("не пустил" in text or "без доступа" in text for text in _texts(victim_chat))
+
+    await bot_user.click(AdminUserCB(action="ask_approve", user_id=victim.user_id, page=0).pack())
+    assert any("Одобрить доступ" in text for text in _texts(bot_chat))
+    await bot_user.click(ConfirmCB(flow="user_approve", action="yes", user_id=victim.user_id, page=0).pack())
+    user = await app_container.db.users.get(victim.user_id)
+    assert user is not None and user.is_active
+    assert any("А вот и список" in text for text in _texts(victim_chat))
 
 
 async def test_menu_reply_buttons(bot_user, bot_chat, app_container: Container) -> None:
@@ -998,10 +1175,12 @@ async def test_confirm_cancel(bot_user, bot_chat, app_container: Container) -> N
     await bot_user.send("/feedback")
     await bot_user.send("cancel me")
     await bot_user.click(ConfirmCB(flow="feedback", action="no").pack())
-    await bot_user.send("/announcement")
+    await bot_user.send("🛠 Админ")
+    await bot_user.click(AdminCB(action="announcement").pack())
     await bot_user.send("cancel announcement")
     await bot_user.click(ConfirmCB(flow="announcement", action="no").pack())
-    await bot_user.send("/exit")
+    await bot_user.send("🛠 Админ")
+    await bot_user.click(AdminCB(action="exit").pack())
     await bot_user.click(ConfirmCB(flow="exit", action="no").pack())
     assert await app_container.db.feedback.list_recent(10) == []
 

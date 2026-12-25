@@ -3,16 +3,25 @@ from __future__ import annotations
 import pytest
 
 from bus_bot.adapters.db.sqlite import SqliteDatabase
-from bus_bot.domain.constants import DEFAULT_AUTO_BOOK_TRACK_LIMIT, MAX_AUTO_BOOK_TRACK_LIMIT
-from bus_bot.domain.models import UserRole
+from bus_bot.domain.constants import (
+    DEFAULT_AUTO_BOOK_TRACK_LIMIT,
+    MAX_AUTO_BOOK_TRACK_LIMIT,
+    MAX_NOTIFY_LIMIT,
+    MAX_TRACK_LIMIT,
+)
+from bus_bot.domain.models import AccessRequestStatus, UserRole
 from bus_bot.use_cases.invites import RegisterResult, RegisterUserUseCase
 from bus_bot.use_cases.users import (
+    ApproveUserUseCase,
     BanUserUseCase,
+    DenyUserUseCase,
     GetStatisticsUseCase,
     GetUserOverviewUseCase,
     SetAutoBookSettingsUseCase,
+    SetUserLimitsUseCase,
     StartResult,
     StartUserUseCase,
+    UnbanUserUseCase,
 )
 from tests.fakes import FixedClock, make_profile
 
@@ -201,3 +210,71 @@ async def test_autobook_settings(db: SqliteDatabase, clock: FixedClock) -> None:
         await use_case(profile.user_id, enabled=True, limit=-1)
     with pytest.raises(ValueError):
         await use_case(profile.user_id, enabled=True, limit=MAX_AUTO_BOOK_TRACK_LIMIT + 1)
+
+
+async def test_user_limits(db: SqliteDatabase, clock: FixedClock) -> None:
+    profile = make_profile()
+    created = await db.users.create(
+        profile,
+        role=UserRole.USER,
+        timezone="Europe/Minsk",
+        now=clock.now(),
+    )
+    assert created.notify_limit == 10
+    assert created.track_limit == 10
+    use_case = SetUserLimitsUseCase(db, clock)
+    updated = await use_case(profile.user_id, notify_limit=7, track_limit=4)
+    assert updated is not None
+    assert updated.notify_limit == 7
+    assert updated.track_limit == 4
+    assert await use_case(424242, notify_limit=1, track_limit=1) is None
+    with pytest.raises(ValueError):
+        await use_case(profile.user_id, notify_limit=-1, track_limit=1)
+    with pytest.raises(ValueError):
+        await use_case(profile.user_id, notify_limit=MAX_NOTIFY_LIMIT + 1, track_limit=1)
+    with pytest.raises(ValueError):
+        await use_case(profile.user_id, notify_limit=1, track_limit=MAX_TRACK_LIMIT + 1)
+
+
+async def test_user_access_decisions(db: SqliteDatabase, clock: FixedClock) -> None:
+    profile = make_profile()
+    await db.users.create(
+        profile,
+        role=UserRole.USER,
+        timezone="Europe/Minsk",
+        now=clock.now(),
+        is_active=False,
+    )
+    pending = await db.access_requests.create(profile.user_id, clock.now())
+    approved = await ApproveUserUseCase(db, clock)(profile.user_id, admin_id=999999)
+    assert approved is not None and approved.is_active
+    decided = await db.access_requests.get(pending.id)
+    assert decided is not None and decided.status is AccessRequestStatus.APPROVED
+
+    denied = await DenyUserUseCase(db, clock, admin_chat_id=999999)(profile.user_id, admin_id=999999)
+    assert denied is not None and not denied.is_active
+
+    banned = await BanUserUseCase(db, clock, admin_chat_id=999999)(profile.user_id, banned_by=999999)
+    assert banned is not None and not banned.is_active
+    assert await db.banned_users.get(profile.user_id) is not None
+
+    unbanned = await UnbanUserUseCase(db, clock)(profile.user_id)
+    assert unbanned is not None and unbanned.is_active
+    assert await db.banned_users.get(profile.user_id) is None
+    assert await UnbanUserUseCase(db, clock)(profile.user_id) is None
+
+
+async def test_pending_access_request_rejected_by_deny(db: SqliteDatabase, clock: FixedClock) -> None:
+    profile = make_profile()
+    await db.users.create(
+        profile,
+        role=UserRole.USER,
+        timezone="Europe/Minsk",
+        now=clock.now(),
+        is_active=False,
+    )
+    pending = await db.access_requests.create(profile.user_id, clock.now())
+    denied = await DenyUserUseCase(db, clock)(profile.user_id, admin_id=999999)
+    assert denied is not None and not denied.is_active
+    decided = await db.access_requests.get(pending.id)
+    assert decided is not None and decided.status is AccessRequestStatus.REJECTED

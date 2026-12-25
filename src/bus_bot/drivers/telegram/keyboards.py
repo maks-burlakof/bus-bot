@@ -7,12 +7,19 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeybo
 from aiogram.utils.keyboard import InlineKeyboardBuilder, ReplyKeyboardBuilder
 
 from bus_bot.domain.cities import CITIES
-from bus_bot.domain.models import FavoriteRoute, NotifySubscription, Ride, TrackedRideView, User
+from bus_bot.domain.models import (
+    AccessRequestStatus,
+    FavoriteRoute,
+    NotifySubscription,
+    Ride,
+    TrackedRideView,
+    UserRole,
+)
 from bus_bot.drivers.telegram.callbacks import (
     AccessCB,
     AdminCB,
+    AdminUserCB,
     AtlasCB,
-    AutoBookCB,
     AutoBookOrderCB,
     CalendarCB,
     CityCB,
@@ -30,6 +37,7 @@ from bus_bot.drivers.telegram.formatters import (
     format_free_seats,
 )
 from bus_bot.ports.atlas import SavedPassenger
+from bus_bot.use_cases.users import AdminUserSummary
 
 MAIN_MENU_BUTTON = "🏠 Меню"
 AUTOBOOK_BUTTON = "🤖 Автобронирование"
@@ -553,28 +561,109 @@ def auto_book_success_keyboard(order_id: int, order_url: str) -> InlineKeyboardM
     return builder.as_markup()
 
 
-def autobook_keyboard(user: User) -> InlineKeyboardMarkup:
+def admin_user_keyboard(summary: AdminUserSummary, *, page: int = 0) -> InlineKeyboardMarkup:
+    user = summary.user
     builder = InlineKeyboardBuilder()
+    for action, emoji in (
+        ("limit_notify", "🔔"),
+        ("limit_track", "🚌"),
+        ("limit_autobook", "🤖"),
+    ):
+        builder.row(
+            InlineKeyboardButton(
+                text=f"{emoji} −",
+                callback_data=AdminUserCB(
+                    action=action,
+                    user_id=user.user_id,
+                    value=-1,
+                    page=page,
+                ).pack(),
+            ),
+            InlineKeyboardButton(
+                text=f"{emoji} +",
+                callback_data=AdminUserCB(
+                    action=action,
+                    user_id=user.user_id,
+                    value=1,
+                    page=page,
+                ).pack(),
+            ),
+        )
     builder.row(
         InlineKeyboardButton(
-            text="⛔ Выключить доступ" if user.auto_book_enabled else "✅ Включить доступ",
-            callback_data=AutoBookCB(action="toggle", user_id=user.user_id).pack(),
+            text="⛔ Выключить автобронирование" if user.auto_book_enabled else "✅ Включить автобронирование",
+            callback_data=AdminUserCB(
+                action="autobook_toggle",
+                user_id=user.user_id,
+                page=page,
+            ).pack(),
         )
     )
+    if not summary.is_banned and user.role is not UserRole.ADMIN:
+        if user.is_active:
+            builder.row(
+                InlineKeyboardButton(
+                    text="❌ Забрать доступ",
+                    callback_data=AdminUserCB(
+                        action="ask_deny",
+                        user_id=user.user_id,
+                        page=page,
+                    ).pack(),
+                ),
+                InlineKeyboardButton(
+                    text="🚫 Забанить",
+                    callback_data=AdminUserCB(
+                        action="ask_ban",
+                        user_id=user.user_id,
+                        page=page,
+                    ).pack(),
+                ),
+            )
+        else:
+            builder.row(
+                InlineKeyboardButton(
+                    text="✅ Одобрить",
+                    callback_data=AdminUserCB(
+                        action="ask_approve",
+                        user_id=user.user_id,
+                        page=page,
+                    ).pack(),
+                ),
+                InlineKeyboardButton(
+                    text="❌ Отклонить" if summary.access_status is AccessRequestStatus.PENDING else "🚫 Забанить",
+                    callback_data=AdminUserCB(
+                        action="ask_deny" if summary.access_status is AccessRequestStatus.PENDING else "ask_ban",
+                        user_id=user.user_id,
+                        page=page,
+                    ).pack(),
+                ),
+            )
+            if summary.access_status is AccessRequestStatus.PENDING:
+                builder.row(
+                    InlineKeyboardButton(
+                        text="🚫 Забанить",
+                        callback_data=AdminUserCB(
+                            action="ask_ban",
+                            user_id=user.user_id,
+                            page=page,
+                        ).pack(),
+                    )
+                )
+    elif summary.is_banned:
+        builder.row(
+            InlineKeyboardButton(
+                text="✅ Разбанить",
+                callback_data=AdminUserCB(
+                    action="ask_unban",
+                    user_id=user.user_id,
+                    page=page,
+                ).pack(),
+            )
+        )
     builder.row(
         InlineKeyboardButton(
-            text="➖",
-            callback_data=AutoBookCB(action="limit", user_id=user.user_id, value=-1).pack(),
-        ),
-        InlineKeyboardButton(
-            text="➕",
-            callback_data=AutoBookCB(action="limit", user_id=user.user_id, value=1).pack(),
-        ),
-    )
-    builder.row(
-        InlineKeyboardButton(
-            text="← Назад",
-            callback_data=AutoBookCB(action="back", user_id=user.user_id).pack(),
+            text="← К списку пользователей",
+            callback_data=AdminUserCB(action="back_list", page=page).pack(),
         )
     )
     return builder.as_markup()
@@ -632,11 +721,48 @@ def access_requests_keyboard(entries: list[tuple[int, str]]) -> InlineKeyboardMa
     return builder.as_markup()
 
 
+def users_keyboard(
+    page: int,
+    total_pages: int,
+    users: list[tuple[int, str]] | None = None,
+) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    for user_id, label in users or []:
+        builder.row(
+            InlineKeyboardButton(
+                text=f"⚙️ {label}"[:64],
+                callback_data=AdminUserCB(action="open", user_id=user_id, page=page).pack(),
+            )
+        )
+    navigation: list[InlineKeyboardButton] = []
+    if page > 0:
+        navigation.append(
+            InlineKeyboardButton(
+                text="◀️",
+                callback_data=AdminCB(action="users", page=page - 1).pack(),
+            )
+        )
+    if page < total_pages - 1:
+        navigation.append(
+            InlineKeyboardButton(
+                text="▶️",
+                callback_data=AdminCB(action="users", page=page + 1).pack(),
+            )
+        )
+    if navigation:
+        builder.row(*navigation)
+    builder.row(
+        InlineKeyboardButton(
+            text="← В админку",
+            callback_data=MenuCB(action="admin").pack(),
+        )
+    )
+    return builder.as_markup()
+
+
 def admin_keyboard() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(text="👥 Пользователи", callback_data=AdminCB(action="users"))
-    builder.button(text="🤖 Автобронирование", callback_data=AdminCB(action="autobook"))
-    builder.button(text="🚫 Забанить", callback_data=AdminCB(action="ban"))
     builder.button(text="📨 Заявки", callback_data=AdminCB(action="access"))
     builder.button(text="🔐 Коды", callback_data=AdminCB(action="invites"))
     builder.button(text="➕ Создать 10 кодов", callback_data=AdminCB(action="invites_create"))
@@ -647,7 +773,7 @@ def admin_keyboard() -> InlineKeyboardMarkup:
     builder.button(text="🧪 Тест", callback_data=AdminCB(action="test"))
     builder.button(text="⛔️ Выключить", callback_data=AdminCB(action="exit"))
     builder.button(text="← Назад", callback_data=MenuCB(action="menu"))
-    builder.adjust(2, 2, 2, 2, 2, 2, 1)
+    builder.adjust(2, 2, 2, 2, 2, 1)
     return builder.as_markup()
 
 
@@ -674,10 +800,23 @@ def system_keyboard() -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
-def confirm_keyboard(flow: str, yes_text: str, no_text: str) -> InlineKeyboardMarkup:
+def confirm_keyboard(
+    flow: str,
+    yes_text: str,
+    no_text: str,
+    *,
+    user_id: int = 0,
+    page: int = 0,
+) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    builder.button(text=yes_text, callback_data=ConfirmCB(flow=flow, action="yes"))
-    builder.button(text=no_text, callback_data=ConfirmCB(flow=flow, action="no"))
+    builder.button(
+        text=yes_text,
+        callback_data=ConfirmCB(flow=flow, action="yes", user_id=user_id, page=page),
+    )
+    builder.button(
+        text=no_text,
+        callback_data=ConfirmCB(flow=flow, action="no", user_id=user_id, page=page),
+    )
     builder.adjust(2)
     return builder.as_markup()
 
