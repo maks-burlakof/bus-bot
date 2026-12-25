@@ -147,6 +147,10 @@ uv run python -m bus_bot
 ## Commands
 
 ```bash
+uv run logs                                        # follow formatted bot logs (Docker Compose)
+uv run logs --no-follow -n 100                     # last 100 formatted lines and exit
+uv run logs --level WARNING                        # only warnings and errors
+uv run logs path/to/app.log                        # JSONL file, followed by default
 uv run python -m bus_bot                          # bot + scheduler
 uv run python -m bus_bot.workers.reminder -a track
 uv run python -m bus_bot.workers.reminder -a notify
@@ -218,6 +222,14 @@ Sensitive values are masked before rendering:
 
 The bot token is registered as a secret and is redacted from every log message and from
 the admin error notification.
+
+For local development, `uv run logs` pretty-prints these JSON records as a coloured table
+with time, level, logger, event and details columns. It follows the Docker Compose `bot`
+service by default (`-f`/`--follow` is enabled unless `--no-follow` is passed). It also
+accepts a JSONL file (`uv run logs path`) or standard input (`uv run logs --stdin`) and
+supports `--tail N`, `--level LEVEL`, `--no-color`, `--width`, `--timezone` and `--full`
+to disable truncation of long values. Error levels, failed events, error fields, HTTP
+error statuses, slow `duration_ms` values and booking events are highlighted.
 
 ## Testing
 
