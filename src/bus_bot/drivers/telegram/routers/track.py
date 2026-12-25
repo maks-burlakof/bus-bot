@@ -304,6 +304,8 @@ async def time_callback(
 async def run_test_track(
     target: Message | CallbackQuery,
     container: Container,
+    *,
+    autobook: bool = False,
 ) -> None:
     user_id = target.from_user.id if target.from_user else 0
     screen = await show_screen(
@@ -312,7 +314,7 @@ async def run_test_track(
         container.catalog.get("loading"),
         parse_mode=None,
     )
-    outcome = await container.test_track(user_id)
+    outcome = await container.test_track(user_id, auto_book=autobook)
     if outcome is None:
         await screen.show(
             container.catalog.get("no_buses"),
@@ -320,6 +322,18 @@ async def run_test_track(
             parse_mode=None,
         )
         return
+    autobook_line = container.catalog.get("admin_test_track_only")
+    if autobook:
+        overview = await container.autobook_overview(user_id)
+        user = overview.user if overview is not None else None
+        if user is None:
+            autobook_line = container.catalog.get("admin_test_not_ready")
+        else:
+            result = await container.run_autobook_test(user, outcome.track, outcome.ride)
+            if result.ok:
+                autobook_line = container.catalog.get("admin_test_autobook_ok")
+            else:
+                autobook_line = container.catalog.get("admin_test_autobook_error") % (result.error or "",)
     text = (
         "*Статус подключения*\n"
         f"✅ {outcome.provider_domain}\n"
@@ -329,7 +343,11 @@ async def run_test_track(
         + container.catalog.get("selected_cities") % (outcome.track.city_from, outcome.track.city_to)
         + f", {outcome.track.departure_time.strftime('%H:%M')}\n"
         + format_free_seats(outcome.ride.free_seats)
+        + "\n\n"
+        + autobook_line
     )
+    if autobook:
+        text += "\n\n" + container.catalog.get("admin_test_user_flow_note")
     await screen.show(
         text,
         reply_markup=track_test_keyboard(),

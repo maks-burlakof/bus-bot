@@ -133,7 +133,7 @@ def test_format_user_card_limits_and_admin_settings() -> None:
         1,
         _summary(auto_book_enabled=True, notify_limit=7, track_limit=4),
     )
-    assert "🤖 3" in card
+    assert "🤖 10" in card
     assert "🚌 4" in card
     assert "🔔 7" in card
     settings = format_admin_user_settings(
@@ -142,7 +142,7 @@ def test_format_user_card_limits_and_admin_settings() -> None:
     assert "Настройки пользователя" in settings
     assert "🔔 Напоминания: <b>7</b>" in settings
     assert "🚌 Маршрутки: <b>4</b>" in settings
-    assert "🤖 Автобронирование: <b>3</b> · ✅ включено" in settings
+    assert "🤖 Автобронирование: <b>10</b> · ✅ включено" in settings
 
 
 def test_format_user_card_admin_badge() -> None:

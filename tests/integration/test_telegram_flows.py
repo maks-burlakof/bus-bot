@@ -21,6 +21,7 @@ from bus_bot.adapters.security import FernetTokenCipher
 from bus_bot.adapters.telegram.notifier import AiogramNotifier
 from bus_bot.bootstrap import Container
 from bus_bot.config.settings import Settings
+from bus_bot.domain.constants import DEFAULT_NOTIFY_LIMIT, MAX_FEEDBACK_LENGTH
 from bus_bot.domain.errors import AtlasAuthError
 from bus_bot.domain.models import AtlasAccountStatus, AutoBookOrderStatus, TelegramProfile, TrackStatus, UserRole
 from bus_bot.drivers.telegram.callbacks import (
@@ -533,12 +534,37 @@ async def test_feedback_flow(bot_user, bot_chat, app_container: Container) -> No
     await _seed_user(app_container, bot_user, bot_chat)
     await bot_user.send("/feedback")
     assert not any(message.text == "/feedback" for message in bot_chat.messages)
-    await bot_user.send("Hello from the flow test")
-    assert not any(message.text == "Hello from the flow test" for message in bot_chat.messages)
-    assert bot_chat.messages[-1].text is not None
-    assert "Hello from the flow test" in bot_chat.messages[-1].text
+    await bot_user.send("   ")
+    assert any("пустое" in text.lower() for text in _texts(bot_chat))
+    assert not any(message.text == "   " for message in bot_chat.messages)
+    await bot_user.send("x" * (MAX_FEEDBACK_LENGTH + 1))
+    assert any("Слишком длинное" in text and str(MAX_FEEDBACK_LENGTH) in text for text in _texts(bot_chat))
+    assert await app_container.db.feedback.list_recent(10) == []
+
+    await bot_user.send("  Hello from the flow test  ")
+    assert not any(message.text == "  Hello from the flow test  " for message in bot_chat.messages)
+    confirm_message = bot_chat.messages[-1]
+    assert confirm_message.text is not None
+    assert "Отправляем сообщение?" in confirm_message.text
+    assert "Hello from the flow test" in confirm_message.text
+    assert "предпросмотр" not in confirm_message.text.lower()
+    assert "кстати" not in confirm_message.text.lower()
+    markup = confirm_message.reply_markup
+    assert markup is not None
+    assert [button.text for row in markup.inline_keyboard for button in row] == [
+        "Отправить",
+        "Отмена",
+    ]
     await bot_user.click(ConfirmCB(flow="feedback", action="yes").pack())
     assert any("Готово" in text for text in _texts(bot_chat))
+    feedback = await app_container.db.feedback.list_recent(10)
+    assert feedback and feedback[0].text == "Hello from the flow test"
+    stored_user = await app_container.db.users.get(bot_user.user.id)
+    assert stored_user is not None
+    texts = [message.text for message in bot_chat.messages]
+    admin_message = f"#info:{stored_user.display_name}\nHello from the flow test"
+    assert admin_message in texts
+    assert "намяукал" not in admin_message
 
 
 async def test_favorites_and_menu(bot_user, bot_chat, app_container: Container) -> None:
@@ -620,11 +646,70 @@ async def test_admin_flow(bot_user, bot_chat, app_container: Container) -> None:
     assert any("Объявление отправлено" in text for text in _texts(bot_chat))
     await bot_user.click(MenuCB(action="admin").pack())
     await bot_user.click(AdminCB(action="test").pack())
-    assert any("Статус подключения" in text for text in _texts(bot_chat))
+    assert any("Настройки теста" in text for text in _texts(bot_chat))
     await bot_user.click(MenuCB(action="admin").pack())
     await bot_user.click(AdminCB(action="system").pack())
     await bot_user.click(AdminCB(action="exit").pack())
     assert any("Внимание" in text for text in _texts(bot_chat))
+
+
+async def test_admin_test_settings_defaults_and_track_only(
+    bot_user,
+    bot_chat,
+    app_container: Container,
+) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    await bot_user.send("🛠 Админ")
+    await bot_user.click(AdminCB(action="test").pack())
+    texts = _texts(bot_chat)
+    assert any("Настройки теста" in text for text in texts)
+    assert any("Track + Autobook" in text for text in texts)
+    assert any("Для Autobook нужны привязанный аккаунт Atlasbus" in text for text in texts)
+
+    await bot_user.click(AdminCB(action="test_run", autobook=True).pack())
+    assert not any("Статус подключения" in text for text in _texts(bot_chat))
+
+    await bot_user.click(AdminCB(action="test_settings", autobook=False).pack())
+    assert any("Только Track" in text and "Autobook выключен" in text for text in _texts(bot_chat))
+    await bot_user.click(AdminCB(action="test_run", autobook=False).pack())
+    texts = _texts(bot_chat)
+    assert any("Статус подключения" in text for text in texts)
+    assert any("Autobook не запускался" in text for text in texts)
+    assert not any("Билет забронирован автоматически" in text for text in texts)
+
+
+async def test_admin_autobook_test_runs_user_flow(
+    bot_user,
+    bot_chat,
+    app_container: Container,
+    atlas_client: FakeAtlasClient,
+) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    await _prepare_autobook(app_container, bot_user.user.id)
+    app_container.provider.rides[0] = replace(
+        app_container.provider.rides[0],
+        free_seats=2,
+        ride_id="ride-1",
+        operator_id="652",
+    )
+    await bot_user.send("🛠 Админ")
+    await bot_user.click(AdminCB(action="test").pack())
+    texts = _texts(bot_chat)
+    assert any("Настройки теста" in text for text in texts)
+    assert any("Track + Autobook" in text for text in texts)
+    assert any("Интеграция Atlasbus настроена" in text for text in texts)
+    assert any("Autobook проверит всё как у пользователя" in text for text in texts)
+
+    await bot_user.click(AdminCB(action="test_run", autobook=True).pack())
+    texts = _texts(bot_chat)
+    assert any("Статус подключения" in text for text in texts)
+    assert any("Появились свободные места" in text for text in texts)
+    assert any("Автобронирование включено" in text for text in texts)
+    assert any("Билет забронирован автоматически" in text for text in texts)
+    assert any("Autobook: билет забронирован" in text for text in texts)
+    assert any("как обычному пользователю" in text for text in texts)
+    assert atlas_client.confirmed_orders == ["atlas-order-1"]
+    assert atlas_client.order_requests
 
 
 async def test_start_extra_commands(bot_user, bot_chat, app_container: Container) -> None:
@@ -763,7 +848,7 @@ async def test_admin_users_pagination_and_details(
     assert "🟢 Активные" in page1
     assert "700000" in page1
     assert "Сейчас: 🔔 1 · 🚌 1 · ⭐ 1" in page1
-    assert "Лимиты: 🚌 10 · 🔔 10" in page1
+    assert "Лимиты: 🚌 10 · 🔔 50" in page1
     assert "с 05.12.2026" in page1
     assert len(page1) <= 4096
 
@@ -802,26 +887,28 @@ async def test_admin_user_settings_limits_and_autobook(
     await bot_user.click(AdminCB(action="users").pack())
     await bot_user.click(AdminUserCB(action="open", user_id=victim.user_id, page=0).pack())
     assert any("Настройки пользователя" in text for text in _texts(bot_chat))
-    assert any("🔔 Напоминания: 10" in text for text in _texts(bot_chat))
+    assert any("🔔 Напоминания: 50" in text for text in _texts(bot_chat))
     assert any("🚌 Маршрутки: 10" in text for text in _texts(bot_chat))
     messages_before = len(bot_chat.messages)
 
-    await bot_user.click(AdminUserCB(action="limit_notify", user_id=victim.user_id, value=1, page=0).pack())
+    await bot_user.click(AdminUserCB(action="limit_notify", user_id=victim.user_id, value=-1, page=0).pack())
     user = await app_container.db.users.get(victim.user_id)
-    assert user is not None and user.notify_limit == 11
+    assert user is not None and user.notify_limit == 49
     await bot_user.click(AdminUserCB(action="limit_track", user_id=victim.user_id, value=-1, page=0).pack())
     user = await app_container.db.users.get(victim.user_id)
     assert user is not None and user.track_limit == 9
     await bot_user.click(AdminUserCB(action="limit_autobook", user_id=victim.user_id, value=1, page=0).pack())
     user = await app_container.db.users.get(victim.user_id)
-    assert user is not None and user.auto_book_track_limit == 4
+    assert user is not None and user.auto_book_track_limit == 11
     await bot_user.click(AdminUserCB(action="autobook_toggle", user_id=victim.user_id, page=0).pack())
     user = await app_container.db.users.get(victim.user_id)
     assert user is not None and user.auto_book_enabled
     assert len(bot_chat.messages) == messages_before
 
     await bot_user.click(AdminUserCB(action="back_list", page=0).pack())
-    assert any("Лимиты:" in text and "🤖 4" in text and "🚌 9" in text and "🔔 11" in text for text in _texts(bot_chat))
+    assert any(
+        "Лимиты:" in text and "🤖 11" in text and "🚌 9" in text and "🔔 49" in text for text in _texts(bot_chat)
+    )
 
     await bot_user.click(AdminUserCB(action="open", user_id=victim.user_id, page=0).pack())
     await bot_user.click(AdminUserCB(action="autobook_toggle", user_id=victim.user_id, page=0).pack())
@@ -829,7 +916,7 @@ async def test_admin_user_settings_limits_and_autobook(
     assert user is not None and not user.auto_book_enabled
     await bot_user.click(AdminUserCB(action="limit_autobook", user_id=victim.user_id, value=-1, page=0).pack())
     user = await app_container.db.users.get(victim.user_id)
-    assert user is not None and user.auto_book_track_limit == 3
+    assert user is not None and user.auto_book_track_limit == 10
 
 
 async def test_admin_extra_callbacks(bot_user, bot_chat, app_container: Container) -> None:
@@ -1063,7 +1150,7 @@ async def test_calendar_navigation(bot_user, bot_chat, app_container: Container)
 
 async def test_notify_check_and_limits(bot_user, bot_chat, app_container: Container) -> None:
     await _seed_user(app_container, bot_user, bot_chat)
-    for offset in range(10):
+    for offset in range(DEFAULT_NOTIFY_LIMIT):
         await app_container.db.notifications.create(
             bot_user.user.id,
             app_container.clock.today() + timedelta(days=30 + offset),

@@ -157,12 +157,11 @@ STATIC_MESSAGES: dict[str, tuple[str, ...]] = {
     ),
     "register_correct": ("Код верный! Поздравляю с успешной регистрацией! 🎊",),
     "feedback_request": ("✍️ Окей, а теперь придумай что написать.\nПередумал — жми «Отмена».",),
-    "feedback_confirm": (
-        "Отлично, осталось последнее действие. Отправлять сообщение? 😎\n\n"
-        "Кстати внизу предпросмотр твоего сообщения 👇",
-    ),
+    "feedback_confirm": ("Отправляем сообщение?",),
+    "feedback_empty": ("Сообщение пустое. Напиши текст и попробуй ещё раз.",),
+    "feedback_too_long": ("Слишком длинное сообщение: максимум %s символов. Попробуй сократить.",),
     "feedback_sent": ("Готово! Я уже отправил весточку.",),
-    "feedback_admin": ("🔔 %s намяукал:\n%s",),
+    "feedback_admin": ("%s\n%s",),
     "announcement_request": (
         "Отправь текст объявления, которое будет отправлено всем пользователям.\nОтменить можно кнопкой ниже.",
     ),
@@ -284,12 +283,37 @@ STATIC_MESSAGES: dict[str, tuple[str, ...]] = {
     "autobook_cancelled_suffix": ("\n\n❌ Бронь отменена.",),
     "autobook_notice": ("\n\n🤖 Автобронирование включено — бот пытается забронировать билет.",),
     "admin_panel": ("🛠 <b>Администрирование</b>\nВыбери раздел.",),
+    "admin_test_autobook_hint_on": (
+        "🤖 Autobook проверит всё как у пользователя: создаст тестовый рейс, пришлёт "
+        "уведомление о местах и попробует реально забронировать билет на твоём аккаунте Atlasbus "
+        "(оплата наличными).",
+    ),
+    "admin_test_autobook_hint_off": (
+        "🤖 Autobook выключен — проверяется только Track. Включи его, чтобы проверить "
+        "реальное бронирование на своём аккаунте Atlasbus.",
+    ),
+    "admin_test_ready": ("✅ Интеграция Atlasbus настроена.",),
+    "admin_test_not_ready": (
+        "⚠️ Для Autobook нужны привязанный аккаунт Atlasbus, пассажир и включённое автобронирование.",
+    ),
+    "admin_test_not_ready_alert": (
+        "Сначала настрой Autobook: привяжи аккаунт Atlasbus, укажи пассажира и включи доступ.",
+    ),
+    "admin_test_track_only": ("🚌 Autobook не запускался — выбран только Track.",),
+    "admin_test_autobook_ok": ("✅ Autobook: билет забронирован — сообщение выше как у пользователя.",),
+    "admin_test_autobook_error": ("⚠️ Autobook: ошибка — %s",),
+    "admin_test_user_flow_note": (
+        "Сообщения о свободных местах и бронировании отправлены тебе так же, как обычному пользователю.",
+    ),
     "search_hint": ("Введи маршрут одной строкой: `Витебск Минск завтра`",),
     "feedback_failed": ("Не удалось отправить сообщение. Попробуй позже.",),
     "announcement_result": ("Объявление отправлено: %s успешно, %s с ошибкой",),
 }
 
 DYNAMIC_MESSAGES: dict[str, Callable[..., str]] = {
+    "admin_test_settings": lambda mode, hint, status_line: (
+        f"<b>🧪 Настройки теста</b>\n\nРежим: <b>{mode}</b>\n\n{hint}" + (f"\n\n{status_line}" if status_line else "")
+    ),
     "autobook_phone_request": lambda for_track: (
         "<b>Шаг 1 из 2 · Аккаунт Atlasbus</b> 🔗\n\n"
         "Билеты бронируются через твой аккаунт Atlasbus. Отправь номер телефона, "

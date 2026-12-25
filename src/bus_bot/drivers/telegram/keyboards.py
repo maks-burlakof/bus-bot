@@ -776,6 +776,33 @@ def admin_keyboard() -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
+def admin_test_settings_keyboard(*, autobook: bool) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(
+            text="✅ Track + Autobook" if autobook else "Track + Autobook",
+            callback_data=AdminCB(action="test_settings", autobook=True).pack(),
+        ),
+        InlineKeyboardButton(
+            text="✅ Только Track" if not autobook else "Только Track",
+            callback_data=AdminCB(action="test_settings", autobook=False).pack(),
+        ),
+    )
+    builder.row(
+        InlineKeyboardButton(
+            text="▶️ Запустить тест",
+            callback_data=AdminCB(action="test_run", autobook=autobook).pack(),
+        )
+    )
+    builder.row(
+        InlineKeyboardButton(
+            text="← В админку",
+            callback_data=MenuCB(action="admin").pack(),
+        )
+    )
+    return builder.as_markup()
+
+
 def track_test_keyboard() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.row(

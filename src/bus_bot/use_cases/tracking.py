@@ -190,7 +190,7 @@ class TestTrackUseCase:
         self._clock = clock
         self._provider = provider
 
-    async def __call__(self, user_id: int) -> TestTrackOutcome | None:
+    async def __call__(self, user_id: int, *, auto_book: bool = False) -> TestTrackOutcome | None:
         city_from = "Витебск"
         city_to = "Минск"
         today = self._clock.today()
@@ -212,6 +212,15 @@ class TestTrackUseCase:
                     ride.departure_time,
                     self._clock.now(),
                 )
+                if auto_book:
+                    updated = await self._db.tracks.set_auto_book(
+                        track.id,
+                        user_id,
+                        True,
+                        self._clock.now(),
+                    )
+                    if updated is not None:
+                        track = updated
                 return TestTrackOutcome(
                     track=track,
                     ride=ride,

@@ -79,6 +79,8 @@ async def test_notifier_success() -> None:
     assert len(bot.messages) == 5
     assert bot.messages[-1][0] == 999
     assert "Витебск → Минск" in bot.messages[1][1]
+    assert bot.messages[3][1] == "#info:Test User\nFeedback"
+    assert "намяукал" not in bot.messages[3][1]
 
 
 async def test_notifier_failure() -> None:
