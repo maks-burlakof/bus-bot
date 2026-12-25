@@ -31,8 +31,7 @@ class AtlasAuthStates(StatesGroup):
 
 
 class PassengerProfileStates(StatesGroup):
-    waiting_first_name = State()
-    waiting_last_name = State()
+    waiting_name = State()
 
 
 class ExitStates(StatesGroup):

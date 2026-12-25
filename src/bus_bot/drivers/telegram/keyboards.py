@@ -408,6 +408,29 @@ def more_back_keyboard() -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
+def autobook_setup_keyboard(*, linked: bool, passenger_set: bool, expired: bool = False) -> InlineKeyboardMarkup:
+    if linked and not passenger_set:
+        label = "👤 Указать пассажира"
+    elif expired:
+        label = "🔄 Привязать заново"
+    else:
+        label = "🚀 Настроить"
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(
+            text=label,
+            callback_data=AtlasCB(action="setup").pack(),
+        )
+    )
+    builder.row(
+        InlineKeyboardButton(
+            text="← Назад",
+            callback_data=MenuCB(action="more").pack(),
+        )
+    )
+    return builder.as_markup()
+
+
 def autobook_menu_keyboard(*, linked: bool, passenger_set: bool) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.row(
@@ -426,6 +449,51 @@ def autobook_menu_keyboard(*, linked: bool, passenger_set: bool) -> InlineKeyboa
         InlineKeyboardButton(
             text="← Назад",
             callback_data=MenuCB(action="more").pack(),
+        )
+    )
+    return builder.as_markup()
+
+
+def autobook_cancel_keyboard() -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(
+            text="❌ Отмена",
+            callback_data=AtlasCB(action="cancel").pack(),
+        )
+    )
+    return builder.as_markup()
+
+
+def autobook_code_keyboard() -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(
+            text="📨 Отправить ещё раз",
+            callback_data=AtlasCB(action="resend").pack(),
+        )
+    )
+    builder.row(
+        InlineKeyboardButton(
+            text="❌ Отмена",
+            callback_data=AtlasCB(action="cancel").pack(),
+        )
+    )
+    return builder.as_markup()
+
+
+def autobook_done_keyboard() -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(
+            text="🚌 Мои маршрутки",
+            callback_data=MenuCB(action="track").pack(),
+        )
+    )
+    builder.row(
+        InlineKeyboardButton(
+            text="← В автобронирование",
+            callback_data=MenuCB(action="autobook").pack(),
         )
     )
     return builder.as_markup()
