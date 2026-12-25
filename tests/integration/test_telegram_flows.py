@@ -959,9 +959,16 @@ async def test_fallback_unknown_and_route_without_date(bot_user, bot_chat, app_c
 async def test_autobook_menu_unavailable(bot_user, bot_chat, app_container: Container) -> None:
     await _seed_user(app_container, bot_user, bot_chat)
     await bot_user.send("/menu")
-    await bot_user.click(MenuCB(action="more").pack())
-    await bot_user.click(MenuCB(action="autobook").pack())
+    await bot_user.send("🤖 Автобронирование")
     assert any("Автобронирование недоступно" in text for text in _texts(bot_chat))
+
+
+async def test_autobook_menu_reply_button(bot_user, bot_chat, app_container: Container) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    await _prepare_autobook(app_container, bot_user.user.id, link=False, profile=False)
+    await bot_user.send("/menu")
+    await bot_user.send("🤖 Автобронирование")
+    assert any("Аккаунт Atlasbus — ещё не привязан" in text for text in _texts(bot_chat))
 
 
 async def test_autobook_auth_and_passenger_flow(
@@ -979,7 +986,6 @@ async def test_autobook_auth_and_passenger_flow(
     )
     atlas_client.user = AtlasUser(atlas_user_id=1, phone="375291234567")
     await bot_user.send("/menu")
-    await bot_user.click(MenuCB(action="more").pack())
     await bot_user.click(MenuCB(action="autobook").pack())
     assert any("Аккаунт Atlasbus — ещё не привязан" in text for text in _texts(bot_chat))
     assert any("Пассажир — ещё не указан" in text for text in _texts(bot_chat))
@@ -1031,7 +1037,6 @@ async def test_autobook_setup_resumes_and_can_be_cancelled(
     await _seed_user(app_container, bot_user, bot_chat)
     await _prepare_autobook(app_container, bot_user.user.id, profile=False)
     await bot_user.send("/menu")
-    await bot_user.click(MenuCB(action="more").pack())
     await bot_user.click(MenuCB(action="autobook").pack())
     assert any("Аккаунт Atlasbus — +375291234567" in text for text in _texts(bot_chat))
     assert any("Пассажир — ещё не указан" in text for text in _texts(bot_chat))

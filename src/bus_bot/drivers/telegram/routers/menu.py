@@ -11,12 +11,12 @@ from bus_bot import __version__
 from bus_bot.drivers.telegram.callbacks import MenuCB
 from bus_bot.drivers.telegram.filters import AdminFilter, AllowedUserFilter
 from bus_bot.drivers.telegram.helpers import (
-    callback_chat_id,
     callback_message,
+    ensure_admin_callback,
     safe_edit_callback,
     send_main_menu,
 )
-from bus_bot.drivers.telegram.keyboards import MAIN_MENU_BUTTON, more_keyboard
+from bus_bot.drivers.telegram.keyboards import AUTOBOOK_BUTTON, MAIN_MENU_BUTTON, more_keyboard
 from bus_bot.drivers.telegram.routers.admin import show_admin_panel
 from bus_bot.drivers.telegram.routers.autobook import show_autobook
 from bus_bot.drivers.telegram.routers.notify import show_notify
@@ -31,13 +31,8 @@ router = Router(name="menu")
 
 
 async def _send_more(target: Message | CallbackQuery, container: Container) -> None:
-    is_admin = (
-        target.chat.id == container.settings.admin_chat_id
-        if isinstance(target, Message)
-        else callback_chat_id(target) == container.settings.admin_chat_id
-    )
     text = container.catalog.get("menu_more")
-    keyboard = more_keyboard(is_admin)
+    keyboard = more_keyboard()
     if isinstance(target, CallbackQuery):
         await safe_edit_callback(target, text, keyboard)
         return
@@ -68,6 +63,11 @@ async def track_button(message: Message, container: Container) -> None:
 @router.message(F.text == "⭐ Избранное", AllowedUserFilter())
 async def favorites_button(message: Message, container: Container) -> None:
     await show_favorites(message, container)
+
+
+@router.message(F.text == AUTOBOOK_BUTTON, AllowedUserFilter())
+async def autobook_button(message: Message, container: Container) -> None:
+    await show_autobook(message, container)
 
 
 @router.message(F.text == "⚙️ Ещё", AllowedUserFilter())
@@ -119,6 +119,8 @@ async def menu_callback(
         await _send_more(callback, container)
         return
     if action == "admin":
+        if not await ensure_admin_callback(callback, container):
+            return
         await callback.answer()
         await show_admin_panel(callback, container)
         return
