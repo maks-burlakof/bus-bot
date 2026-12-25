@@ -8,12 +8,17 @@ from aiogram import F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
-from aiogram.types import Message
+from aiogram.types import CallbackQuery, Message, ReplyKeyboardRemove
 
 from bus_bot import __version__
 from bus_bot.domain.constants import MAX_FEEDBACK_LENGTH
-from bus_bot.domain.models import User, UserRole
-from bus_bot.drivers.telegram.filters import AllowedUserFilter, profile_from_message
+from bus_bot.domain.models import TelegramProfile, User, UserRole
+from bus_bot.drivers.telegram.callbacks import AccessMenuCB
+from bus_bot.drivers.telegram.filters import (
+    AllowedUserFilter,
+    profile_from_callback,
+    profile_from_message,
+)
 from bus_bot.drivers.telegram.helpers import (
     send_main_menu,
     send_main_menu_to_chat,
@@ -23,12 +28,11 @@ from bus_bot.drivers.telegram.keyboards import (
     ACCESS_FEEDBACK_BUTTON,
     ACCESS_REQUEST_BUTTON,
     CANCEL_BUTTON,
-    access_reply_keyboard,
+    access_keyboard,
     back_keyboard,
     cancel_confirm_keyboard,
-    cancel_reply_keyboard,
+    code_cancel_keyboard,
     confirm_keyboard,
-    main_reply_keyboard,
 )
 from bus_bot.drivers.telegram.screen import (
     Screen,
@@ -56,7 +60,6 @@ async def send_registration_success(
     profile = profile_from_message(message)
     if profile is None or outcome.user is None:
         return
-    is_admin = message.chat.id == container.settings.admin_chat_id or outcome.user.role is UserRole.ADMIN
     if outcome.created:
         await message.answer(
             container.catalog.get("start_new_user") % (profile.first_name or "друг"),
@@ -66,7 +69,7 @@ async def send_registration_success(
     await message.answer(
         container.catalog.get("start_features"),
         parse_mode="Markdown",
-        reply_markup=main_reply_keyboard(is_admin, outcome.user.auto_book_enabled),
+        reply_markup=ReplyKeyboardRemove(),
         disable_notification=True,
     )
     await send_main_menu(message, container)
@@ -96,25 +99,27 @@ async def complete_feedback(
     active_or_admin = user.is_active or user.role is UserRole.ADMIN
     await screen.show(
         container.catalog.get(key),
-        reply_markup=back_keyboard("menu") if active_or_admin else None,
+        reply_markup=back_keyboard("menu") if active_or_admin else access_keyboard(),
         parse_mode=None,
     )
 
 
-async def begin_code_entry(message: Message, state: FSMContext, container: Container) -> None:
+async def begin_code_entry(target: Message | CallbackQuery, state: FSMContext, container: Container) -> None:
     await state.clear()
-    await message.answer(
+    await show_screen(
+        target,
+        container,
         container.catalog.get("code_entry_request"),
+        reply_markup=code_cancel_keyboard(),
         parse_mode="Markdown",
-        reply_markup=cancel_reply_keyboard(),
     )
     await state.set_state(RegisterStates.waiting_for_code)
 
 
-async def begin_feedback_entry(message: Message, state: FSMContext, container: Container) -> None:
+async def begin_feedback_entry(target: Message | CallbackQuery, state: FSMContext, container: Container) -> None:
     await state.clear()
     screen = await show_screen(
-        message,
+        target,
         container,
         container.catalog.get("feedback_request"),
         reply_markup=cancel_confirm_keyboard("feedback"),
@@ -133,16 +138,57 @@ async def _ensure_user(message: Message, container: Container) -> bool:
 
 
 async def _show_access_screen(
-    message: Message,
+    target: Message | CallbackQuery,
     container: Container,
     *,
     text_key: str = "access_prompt",
 ) -> None:
-    await message.answer(
+    await show_screen(
+        target,
+        container,
         container.catalog.get(text_key),
-        reply_markup=access_reply_keyboard(),
-        disable_notification=True,
+        reply_markup=access_keyboard(),
+        parse_mode=None,
     )
+
+
+async def _complete_access_request(
+    target: Message | CallbackQuery,
+    profile: TelegramProfile,
+    state: FSMContext,
+    container: Container,
+) -> None:
+    await state.clear()
+    await container.start_user(profile)
+    if await container.is_user_active(profile.user_id):
+        if isinstance(target, CallbackQuery):
+            await target.answer(container.catalog.get("register_exists"), show_alert=True)
+            await send_main_menu(target, container)
+        else:
+            await target.answer(container.catalog.get("register_exists"), disable_notification=True)
+            await send_main_menu_to_chat(target.chat.id, profile.user_id, container)
+        return
+    outcome = await container.request_access(profile.user_id)
+    if outcome.result is AccessRequestResult.CREATED:
+        text = container.catalog.get("access_request_sent")
+    elif outcome.result is AccessRequestResult.PENDING:
+        text = container.catalog.get("access_request_pending")
+    elif outcome.result is AccessRequestResult.COOLDOWN:
+        text = container.catalog.get("access_request_cooldown") % outcome.cooldown_minutes
+    elif outcome.result is AccessRequestResult.ALREADY_ACTIVE:
+        if isinstance(target, CallbackQuery):
+            await target.answer()
+            await send_main_menu(target, container)
+        else:
+            await send_main_menu_to_chat(target.chat.id, profile.user_id, container)
+        return
+    else:
+        text = container.catalog.get("access_prompt")
+    if isinstance(target, CallbackQuery):
+        await target.answer()
+        await show_screen(target, container, text, reply_markup=access_keyboard(), parse_mode=None)
+    else:
+        await target.answer(text, reply_markup=access_keyboard(), disable_notification=True)
 
 
 @router.message(CommandStart())
@@ -154,23 +200,22 @@ async def start(message: Message, state: FSMContext, container: Container) -> No
     outcome = await container.start_user(profile)
     is_admin = message.chat.id == container.settings.admin_chat_id or outcome.user.role is UserRole.ADMIN
     if not is_admin and not outcome.user.is_active:
-        await message.answer(
-            container.catalog.get("access_prompt"),
-            reply_markup=access_reply_keyboard(),
-            disable_notification=True,
-        )
+        await _show_access_screen(message, container)
         return
+    await message.answer(
+        container.catalog.get("menu_restored"),
+        reply_markup=ReplyKeyboardRemove(),
+        disable_notification=True,
+    )
     await send_main_menu(message, container)
 
 
 @router.message(Command("menu"), AllowedUserFilter())
 async def menu_command(message: Message, state: FSMContext, container: Container) -> None:
     await state.clear()
-    user = await container.get_user(message.from_user.id) if message.from_user else None
-    is_admin = message.chat.id == container.settings.admin_chat_id or (user is not None and user.role is UserRole.ADMIN)
     await message.answer(
         container.catalog.get("menu_restored"),
-        reply_markup=main_reply_keyboard(is_admin, bool(user and user.auto_book_enabled)),
+        reply_markup=ReplyKeyboardRemove(),
         disable_notification=True,
     )
     await send_main_menu(message, container)
@@ -181,25 +226,7 @@ async def request_access(message: Message, state: FSMContext, container: Contain
     profile = profile_from_message(message)
     if profile is None:
         return
-    await state.clear()
-    await container.start_user(profile)
-    if await container.is_user_active(profile.user_id):
-        await message.answer(container.catalog.get("register_exists"), disable_notification=True)
-        await send_main_menu_to_chat(message.chat.id, profile.user_id, container)
-        return
-    outcome = await container.request_access(profile.user_id)
-    if outcome.result is AccessRequestResult.CREATED:
-        text = container.catalog.get("access_request_sent")
-    elif outcome.result is AccessRequestResult.PENDING:
-        text = container.catalog.get("access_request_pending")
-    elif outcome.result is AccessRequestResult.COOLDOWN:
-        text = container.catalog.get("access_request_cooldown") % outcome.cooldown_minutes
-    elif outcome.result is AccessRequestResult.ALREADY_ACTIVE:
-        await send_main_menu_to_chat(message.chat.id, profile.user_id, container)
-        return
-    else:
-        text = container.catalog.get("access_prompt")
-    await message.answer(text, reply_markup=access_reply_keyboard(), disable_notification=True)
+    await _complete_access_request(message, profile, state, container)
 
 
 @router.message(F.text == ACCESS_CODE_BUTTON)
@@ -253,7 +280,7 @@ async def register_code(message: Message, state: FSMContext, container: Containe
     if outcome.result is RegisterResult.INVALID_CODE:
         await message.answer(
             container.catalog.get("register_incorrect"),
-            reply_markup=cancel_reply_keyboard(),
+            reply_markup=code_cancel_keyboard(),
         )
         return
     if outcome.result is RegisterResult.ALREADY_REGISTERED:
@@ -304,11 +331,6 @@ async def description(message: Message, container: Container) -> None:
     await message.answer(text, parse_mode="Markdown", disable_notification=True)
 
 
-@router.message(Command("faq"), AllowedUserFilter())
-async def faq(message: Message, container: Container) -> None:
-    await message.answer(container.catalog.get("faq"), parse_mode="Markdown")
-
-
 @router.message(Command("extra"))
 async def extra(message: Message, container: Container) -> None:
     await message.answer(container.catalog.get("extra"), parse_mode="HTML", disable_notification=True)
@@ -341,8 +363,10 @@ async def feedback_text(message: Message, state: FSMContext, container: Containe
         await state.clear()
         profile = profile_from_message(message)
         user = await container.get_user(profile.user_id) if profile is not None else None
+        active_or_admin = user is not None and (user.is_active or user.role is UserRole.ADMIN)
         await screen.show(
             container.catalog.get(_feedback_cancel_key(user)),
+            reply_markup=None if active_or_admin else access_keyboard(),
             parse_mode=None,
         )
         return
@@ -399,7 +423,45 @@ async def feedback_confirm(message: Message, state: FSMContext, container: Conta
         return
     profile = profile_from_message(message)
     user = await container.get_user(profile.user_id) if profile is not None else None
+    active_or_admin = user is not None and (user.is_active or user.role is UserRole.ADMIN)
     await screen.show(
         container.catalog.get(_feedback_cancel_key(user)),
+        reply_markup=None if active_or_admin else access_keyboard(),
         parse_mode=None,
     )
+
+
+@router.callback_query(AccessMenuCB.filter())
+async def access_menu_callback(
+    callback: CallbackQuery,
+    callback_data: AccessMenuCB,
+    container: Container,
+    state: FSMContext,
+) -> None:
+    action = callback_data.action
+    if action == "cancel":
+        await state.clear()
+        await callback.answer(container.catalog.get("cancel"))
+        await _show_access_screen(callback, container, text_key="code_entry_cancelled")
+        return
+    profile = profile_from_callback(callback)
+    if action == "request":
+        await _complete_access_request(callback, profile, state, container)
+        return
+    if action == "code":
+        await state.clear()
+        await container.start_user(profile)
+        if await container.is_user_active(profile.user_id):
+            await callback.answer(container.catalog.get("register_exists"), show_alert=True)
+            await send_main_menu(callback, container)
+            return
+        await callback.answer()
+        await begin_code_entry(callback, state, container)
+        return
+    if action == "feedback":
+        await state.clear()
+        await container.start_user(profile)
+        await callback.answer()
+        await begin_feedback_entry(callback, state, container)
+        return
+    await callback.answer(container.catalog.get("no_records"))

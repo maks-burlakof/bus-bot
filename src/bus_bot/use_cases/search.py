@@ -109,6 +109,14 @@ class ListFavoritesUseCase:
         return await self._db.favorites.list(user_id)
 
 
+class IsFavoriteUseCase:
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    async def __call__(self, user_id: int, city_from: str, city_to: str) -> bool:
+        return await self._db.favorites.exists(user_id, city_from, city_to)
+
+
 class GetFavoriteUseCase:
     def __init__(self, db: Database) -> None:
         self._db = db

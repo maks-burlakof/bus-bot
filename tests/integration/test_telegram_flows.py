@@ -14,6 +14,7 @@ from aiogram import Dispatcher
 from aiogram.exceptions import TelegramAPIError
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.test import Blueprint, default_blueprint, detach_router
+from aiogram.types import ReplyKeyboardMarkup
 
 from bus_bot.adapters.db.migrations import run_migrations
 from bus_bot.adapters.db.sqlite import SqliteDatabase
@@ -26,6 +27,7 @@ from bus_bot.domain.errors import AtlasAuthError
 from bus_bot.domain.models import AtlasAccountStatus, AutoBookOrderStatus, TelegramProfile, TrackStatus, UserRole
 from bus_bot.drivers.telegram.callbacks import (
     AccessCB,
+    AccessMenuCB,
     AdminCB,
     AdminUserCB,
     AtlasCB,
@@ -580,8 +582,10 @@ async def test_favorites_and_menu(bot_user, bot_chat, app_container: Container) 
     await bot_user.click(MenuCB(action="description").pack())
     assert any("Текущая версия" in text for text in _texts(bot_chat))
     await bot_user.click(MenuCB(action="more").pack())
-    await bot_user.click(MenuCB(action="faq").pack())
-    assert any("Часто задаваемые вопросы" in text for text in _texts(bot_chat))
+    more_message = bot_chat.messages[-1]
+    assert more_message.reply_markup is not None
+    assert not any(button.text == "❓ FAQ" for row in more_message.reply_markup.inline_keyboard for button in row)
+    assert not any("Часто задаваемые вопросы" in text for text in _texts(bot_chat))
 
 
 async def test_menu_actions_edit_message_in_place(
@@ -716,8 +720,9 @@ async def test_start_extra_commands(bot_user, bot_chat, app_container: Container
     await _seed_user(app_container, bot_user, bot_chat)
     await bot_user.send("/description")
     assert any("Текущая версия" in text for text in _texts(bot_chat))
+    before_faq = len(_texts(bot_chat))
     await bot_user.send("/faq")
-    assert any("Часто задаваемые вопросы" in text for text in _texts(bot_chat))
+    assert not any("Часто задаваемые вопросы" in text for text in _texts(bot_chat)[before_faq:])
     await bot_user.send("/extra")
     extra_texts = _texts(bot_chat)
     assert any("дополнительные возможности" in text for text in extra_texts)
@@ -1139,6 +1144,18 @@ async def test_menu_reply_buttons(bot_user, bot_chat, app_container: Container) 
 async def test_calendar_navigation(bot_user, bot_chat, app_container: Container) -> None:
     await _seed_user(app_container, bot_user, bot_chat)
     await bot_user.send("/find")
+    await bot_user.click(CalendarCB(flow="search", action="months", year=2026, month=12).pack())
+    months_message = bot_chat.messages[-1]
+    assert months_message.reply_markup is not None
+    back = next(
+        button for row in months_message.reply_markup.inline_keyboard for button in row if button.text == "← Назад"
+    )
+    back_callback = CalendarCB.unpack(back.callback_data or "")
+    assert (back_callback.action, back_callback.year, back_callback.month) == ("month", 2026, 12)
+    await bot_user.click(back.callback_data or "")
+    calendar_message = bot_chat.messages[-1]
+    assert calendar_message.reply_markup is not None
+    assert calendar_message.reply_markup.inline_keyboard[0][0].text == "Декабрь 🎄 2026"
     await bot_user.click(CalendarCB(flow="search", action="months", year=2026, month=12).pack())
     await bot_user.click(CalendarCB(flow="search", action="month", year=2026, month=1).pack())
     await bot_user.click(CalendarCB(flow="search", action="next", year=2026, month=1).pack())
@@ -1733,3 +1750,126 @@ async def test_track_job_autobook_failure(
     assert any("Автобронирование включено" in text for text in texts)
     assert any("Не удалось автоматически забронировать" in text for text in texts)
     assert any("boom" in text for text in texts)
+
+
+async def test_favorites_screen_has_bold_header_and_no_route_list(
+    bot_user,
+    bot_chat,
+    app_container: Container,
+) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    await app_container.db.favorites.add(
+        bot_user.user.id,
+        "Витебск",
+        "Минск",
+        None,
+        app_container.clock.now(),
+    )
+    await bot_user.send("⭐ Избранное")
+    message = bot_chat.messages[-1]
+    assert message.text == "⭐ Избранные маршруты:"
+    assert "*" not in (message.text or "")
+    assert "•" not in (message.text or "")
+    assert message.reply_markup is not None
+    buttons = [button.text for row in message.reply_markup.inline_keyboard for button in row]
+    assert "Витебск → Минск" in buttons
+
+
+async def test_favorites_shortcuts_in_route_choice_and_hidden_add_button(
+    bot_user,
+    bot_chat,
+    app_container: Container,
+) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    await app_container.db.favorites.add(
+        bot_user.user.id,
+        "Витебск",
+        "Минск",
+        None,
+        app_container.clock.now(),
+    )
+    app_container.provider.rides = [make_ride("04:30", "08:40", 35, 2)]
+    await bot_user.send("/find")
+    await bot_user.click(CalendarCB(flow="search", action="day", year=2026, month=12, day=10).pack())
+    cities_message = bot_chat.messages[-1]
+    assert cities_message.reply_markup is not None
+    shortcut = next(
+        button
+        for row in cities_message.reply_markup.inline_keyboard
+        for button in row
+        if button.text == "⭐ Витебск → Минск"
+    )
+    await bot_user.click(shortcut.callback_data or "")
+    results_message = bot_chat.messages[-1]
+    assert results_message.text is not None and "Витебск → Минск" in results_message.text
+    assert results_message.reply_markup is not None
+    result_buttons = [button.text for row in results_message.reply_markup.inline_keyboard for button in row]
+    assert "⭐ В избранное" not in result_buttons
+    assert "💳 Заказать на сайте" in result_buttons
+
+    await bot_user.send("/track")
+    await bot_user.click(CalendarCB(flow="track", action="day", year=2026, month=12, day=10).pack())
+    track_message = bot_chat.messages[-1]
+    assert track_message.reply_markup is not None
+    track_buttons = [button.text for row in track_message.reply_markup.inline_keyboard for button in row]
+    assert "⭐ Витебск → Минск" in track_buttons
+    track_shortcut = next(
+        button
+        for row in track_message.reply_markup.inline_keyboard
+        for button in row
+        if button.text == "⭐ Витебск → Минск"
+    )
+    await bot_user.click(track_shortcut.callback_data or "")
+    assert any("Выбери время отправления" in text for text in _texts(bot_chat))
+
+
+async def test_add_favorite_removes_add_button(
+    bot_user,
+    bot_chat,
+    app_container: Container,
+) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    app_container.provider.rides = [make_ride("04:30", "08:40", 35, 2)]
+    await bot_user.send("Витебск Минск завтра")
+    result_message = bot_chat.messages[-1]
+    assert result_message.reply_markup is not None
+    buttons = [button.text for row in result_message.reply_markup.inline_keyboard for button in row]
+    assert "⭐ В избранное" in buttons
+    await bot_user.click(FavoriteCB(action="add", from_id="c620127", to_id="c625144").pack())
+    updated = bot_chat.messages[-1]
+    assert updated.reply_markup is not None
+    updated_buttons = [button.text for row in updated.reply_markup.inline_keyboard for button in row]
+    assert "⭐ В избранное" not in updated_buttons
+
+
+async def test_access_inline_menu_flow(
+    bot_user,
+    bot_chat,
+    anonymous_container: Container,
+) -> None:
+    await bot_user.send("/start")
+    access_message = bot_chat.messages[-1]
+    assert access_message.reply_markup is not None
+    assert [button.text for row in access_message.reply_markup.inline_keyboard for button in row] == [
+        ACCESS_REQUEST_BUTTON,
+        ACCESS_CODE_BUTTON,
+        ACCESS_FEEDBACK_BUTTON,
+    ]
+    await bot_user.click(AccessMenuCB(action="code").pack())
+    assert any("пригласительный код" in text for text in _texts(bot_chat))
+    await bot_user.click(AccessMenuCB(action="cancel").pack())
+    assert any("вернулись" in text for text in _texts(bot_chat))
+    await bot_user.click(AccessMenuCB(action="request").pack())
+    request = await anonymous_container.db.access_requests.get_pending(bot_user.user.id)
+    assert request is not None
+
+
+async def test_messages_have_no_reply_keyboard(
+    bot_user,
+    bot_chat,
+    app_container: Container,
+) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    await bot_user.send("/start")
+    await bot_user.click(MenuCB(action="more").pack())
+    assert not any(isinstance(message.reply_markup, ReplyKeyboardMarkup) for message in bot_chat.messages)

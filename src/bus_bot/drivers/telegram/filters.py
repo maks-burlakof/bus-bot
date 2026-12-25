@@ -6,7 +6,7 @@ from aiogram.filters import BaseFilter
 from aiogram.types import CallbackQuery, Message
 
 from bus_bot.domain.models import TelegramProfile, UserRole
-from bus_bot.drivers.telegram.keyboards import access_reply_keyboard
+from bus_bot.drivers.telegram.keyboards import access_keyboard
 from bus_bot.drivers.telegram.texts import MessageCatalog
 
 if TYPE_CHECKING:
@@ -50,14 +50,14 @@ class AllowedUserFilter(BaseFilter):
             await container.bot.send_message(
                 event.chat.id,
                 catalog.get("start_anonymous_user") + catalog.get("access_prompt"),
-                reply_markup=access_reply_keyboard(),
+                reply_markup=access_keyboard(),
                 disable_notification=True,
             )
         else:
             await container.bot.send_message(
                 event.chat.id,
                 catalog.get("not_allowed") + catalog.get("not_allowed_base"),
-                reply_markup=access_reply_keyboard(),
+                reply_markup=access_keyboard(),
                 disable_notification=True,
             )
         return False

@@ -59,7 +59,7 @@ async def calendar_callback(
             callback,
             container,
             container.catalog.get("request_date"),
-            reply_markup=months_keyboard(callback_data.flow, callback_data.year),
+            reply_markup=months_keyboard(callback_data.flow, callback_data.year, callback_data.month),
             parse_mode=None,
         )
         return

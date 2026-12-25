@@ -45,13 +45,13 @@ database and Telegram are adapters behind ports.
 
 ## Features
 
-- dashboard-first Telegram UX: reply keyboard, inline control centre, breadcrumbs;
+- dashboard-first Telegram UX: inline control centre, breadcrumbs;
 - free-text route search: `Витебск Минск завтра`;
 - ride search with prices and free seats;
 - reminders when a date appears in the schedule;
 - tracking of a specific departure and notification when seats appear;
 - auto-book: link an Atlasbus account with an SMS code requested on `atlasbus.by/login` (Atlasbus requires reCAPTCHA for code requests), pick a saved Atlasbus passenger or enter one manually, and let the bot book a tracked departure with cash payment when seats appear;
-- favourite routes and recent search history;
+- favourite routes with quick-pick shortcuts during route selection, and recent search history;
 - access requests: an unregistered user asks the admin for access, the admin approves,
   rejects or bans them with one tap;
 - registration by an invite code made of three Russian words (`пиво-маршрутка-пятница`);
@@ -197,7 +197,7 @@ Invite codes are three distinct Russian words joined by hyphens. Generate them w
 - `--n` sets the number of codes (default `10`, allowed `1..100`);
 - `--prune` deletes every existing code, including used ones, and generates a fresh set.
 
-An unregistered user sees three reply buttons: «Я кореш, запросить доступ», «Ввести
+An unregistered user sees three inline buttons: «Я кореш, запросить доступ», «Ввести
 пригласительный код» and «Написать админу». A request is stored in `access_requests`
 with status `pending`; the admin gets a message with «Разрешить», «Запретить» and
 «Запретить и заблокировать». A rejection keeps the user out for 10 minutes, a ban adds
