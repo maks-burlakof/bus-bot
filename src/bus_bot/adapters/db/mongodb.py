@@ -1113,7 +1113,6 @@ class MongoSystemStateRepository:
             reminder_track_time=timestamp(SystemStateKey.REMINDER_TRACK_TIME),
             reminder_track_execution_time=execution_time,
             reminder_notify_time=timestamp(SystemStateKey.REMINDER_NOTIFY_TIME),
-            logs_clear_time=timestamp(SystemStateKey.LOGS_CLEAR_TIME),
         )
 
     async def set(self, key: SystemStateKey, value: str | float | datetime, now: datetime) -> None:

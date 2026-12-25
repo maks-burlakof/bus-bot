@@ -548,13 +548,12 @@ def admin_keyboard() -> InlineKeyboardMarkup:
     builder.button(text="➕ Создать 10 кодов", callback_data=AdminCB(action="invites_create"))
     builder.button(text="♻️ Пересоздать 10 кодов", callback_data=AdminCB(action="invites_prune"))
     builder.button(text="🗄 База данных", callback_data=AdminCB(action="db"))
-    builder.button(text="📃 Логи", callback_data=AdminCB(action="logs"))
     builder.button(text="⚙️ Система", callback_data=AdminCB(action="system"))
     builder.button(text="🔔 Объявление", callback_data=AdminCB(action="announcement"))
     builder.button(text="🧪 Тест", callback_data=AdminCB(action="test"))
     builder.button(text="⛔️ Выключить", callback_data=AdminCB(action="exit"))
     builder.button(text="← Назад", callback_data=MenuCB(action="menu"))
-    builder.adjust(2, 2, 2, 2, 2, 2, 2)
+    builder.adjust(2, 2, 2, 2, 2, 2, 1)
     return builder.as_markup()
 
 

@@ -32,7 +32,7 @@ ENV PYTHONUNBUFFERED=1 \
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen
 
-RUN mkdir -p /data /app/logs
+RUN mkdir -p /data
 
 CMD ["python", "-m", "bus_bot"]
 
@@ -59,13 +59,12 @@ COPY --from=builder /app/pyproject.toml /app/pyproject.toml
 COPY --from=builder /app/README.md /app/README.md
 COPY --from=builder /app/COPYING /app/COPYING
 
-RUN mkdir -p /data /app/logs \
+RUN mkdir -p /data \
     && chown -R app:app /data /app
 
 USER app
 
 ENV DATABASE_PATH=/data/users.db \
-    LOG_DIR=/data/logs \
     HEARTBEAT_PATH=/tmp/bus_bot_heartbeat
 
 VOLUME ["/data"]

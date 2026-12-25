@@ -44,7 +44,6 @@ class SystemStateKey(StrEnum):
     REMINDER_TRACK_TIME = "reminder_track_time"
     REMINDER_TRACK_EXECUTION_TIME = "reminder_track_execution_time"
     REMINDER_NOTIFY_TIME = "reminder_notify_time"
-    LOGS_CLEAR_TIME = "logs_clear_time"
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,7 +172,6 @@ class SystemState:
     reminder_track_time: datetime
     reminder_track_execution_time: float
     reminder_notify_time: datetime
-    logs_clear_time: datetime
 
 
 @dataclass(frozen=True, slots=True)

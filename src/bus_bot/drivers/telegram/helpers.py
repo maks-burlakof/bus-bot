@@ -314,7 +314,6 @@ def format_system_status(state: SystemState, now: datetime) -> str:
         "⚙️ *Система*\n"
         f"· **Бот запущен**: _{format_system_entry(state.start_time, now)}_\n"
         f"· Исключение: _{format_system_entry(state.exception_time, now)}_\n"
-        f"· Логи очищены: _{format_system_entry(state.logs_clear_time, now)}_\n"
         f"\n🔔 *Reminder*\n"
         f"· Вызван track(): _{format_system_entry(state.reminder_track_time, now)}_\n"
         f"· Вызван notify(): _{format_system_entry(state.reminder_notify_time, now)}_\n"

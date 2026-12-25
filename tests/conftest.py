@@ -23,7 +23,6 @@ def settings(tmp_path) -> Settings:
         bot_token="42:TEST",
         admin_chat_id=999999,
         database_path=tmp_path / "test.db",
-        log_dir=tmp_path / "logs",
         environment="test",
         auto_migrate=True,
         scheduler_enabled=False,

@@ -100,7 +100,6 @@ async def app_container(
         bot_token="42:TEST",
         admin_chat_id=bot_user.user.id,
         database_path=tmp_path / "flow.db",
-        log_dir=tmp_path / "logs",
         environment="test",
         auto_migrate=False,
         scheduler_enabled=False,
@@ -144,7 +143,6 @@ async def anonymous_container(
         bot_token="42:TEST",
         admin_chat_id=999999,
         database_path=tmp_path / "anonymous.db",
-        log_dir=tmp_path / "logs",
         environment="test",
         auto_migrate=False,
         scheduler_enabled=False,
@@ -559,8 +557,6 @@ async def test_admin_flow(bot_user, bot_chat, app_container: Container) -> None:
     await bot_user.send("/admin")
     await bot_user.click(AdminCB(action="db").pack())
     assert any("База данных" in text for text in _texts(bot_chat))
-    await bot_user.click(AdminCB(action="logs").pack())
-    assert any("Файл логов пуст" in text for text in _texts(bot_chat))
     await bot_user.click(AdminCB(action="announcement").pack())
     await bot_user.send("Test announcement")
     await bot_user.click(ConfirmCB(flow="announcement", action="yes").pack())

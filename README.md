@@ -8,8 +8,9 @@
 [![Docker](https://img.shields.io/badge/ghcr.io-bus--bot-2496ED?logo=docker&logoColor=white)](https://github.com/maks-burlakof/bus-bot/pkgs/container/bus-bot)
 [![License](https://img.shields.io/github/license/maks-burlakof/bus-bot)](COPYING)
 
-Telegram bot for [route.by](https://route.by) minibus tickets. It searches rides, watches
-for new dates and free seats, and sends a Telegram notification when something appears.
+Telegram bot for [atlasbus.by](https://atlasbus.by) minibus tickets, with route.by as a
+fallback. It searches rides, watches for new dates and free seats, and sends a Telegram
+notification when something appears.
 The project is built with Clean Architecture, aiogram 3, async SQLite or MongoDB,
 pydantic-settings, structlog, uv, Docker and GitHub Actions.
 
@@ -21,7 +22,7 @@ flowchart LR
   D --> UC[use cases]
   UC --> P[ports]
   P --> DB[SQLite / MongoDB adapter]
-  P --> RB[route.by adapter]
+  P --> RB[atlasbus.by adapter]
   P --> N[Telegram notifier]
   S[APScheduler] --> UC
   W[workers / CLI] --> UC
@@ -32,7 +33,7 @@ src/bus_bot/
   domain/          entities, value objects, errors, constants
   use_cases/       business rules, no framework imports
   ports/           repository, provider and notifier interfaces
-  adapters/        SQLite, MongoDB, route.by HTTP client, Atlasbus client, aiogram notifier
+  adapters/        SQLite, MongoDB, Atlasbus HTTP clients, aiogram notifier
   drivers/         aiogram routers, keyboards, scheduler
   config/          pydantic-settings, structlog JSON logging
   workers/         one-shot reminder CLI
@@ -55,10 +56,11 @@ database and Telegram are adapters behind ports.
   rejects or bans them with one tap;
 - registration by an invite code made of three Russian words (`пиво-маршрутка-пятница`);
 - banned users are stored separately and the bot ignores their updates completely;
-- admin panel: users, ban, invite codes, database view, JSON logs, system status,
+- admin panel: users, ban, invite codes, database view, system status,
   announcements and shutdown;
 - one Docker Compose service: polling bot plus in-process scheduler;
-- JSON logs with masking of usernames, names, ids, invite codes and secrets.
+- JSON logs to stdout with masking of usernames, names, ids, invite codes and secrets;
+- Atlasbus API requests and responses are logged for integration troubleshooting.
 
 ## Quick start
 
@@ -100,8 +102,8 @@ docker compose down
 ```
 
 The services run as UID/GID `1000:1000` by default (override `UID`/`GID` if needed) and
-store SQLite and logs in `./data` (`./data/users.db` and `./data/logs`). `src/` and
-`tests/` are mounted from the host, so
+store SQLite in `./data` (`./data/users.db`). Logs are written to stdout; use
+`docker compose logs -f bot` to read them. `src/` and `tests/` are mounted from the host, so
 restart `bot` after code changes (`docker compose restart bot`) and rebuild the image
 (`docker compose build`) after changing dependencies in `pyproject.toml` or `uv.lock`.
 
@@ -125,14 +127,13 @@ uv run python -m bus_bot
 | `DB_BACKEND` | `sqlite` | `sqlite` or `mongodb` |
 | `MONGODB_URL` | `mongodb://localhost:27017` | MongoDB connection string |
 | `MONGODB_DATABASE` | `bus_bot` | MongoDB database name |
-| `ROUTEBY_BASE_URL` | `https://route.by` | route.by API base URL |
-| `ROUTEBY_FALLBACK_URLS` | `https://atlasbus.by` | comma-separated fallback domains |
+| `ROUTEBY_BASE_URL` | `https://atlasbus.by` | primary ride search API base URL |
+| `ROUTEBY_FALLBACK_URLS` | `https://route.by` | comma-separated fallback domains |
 | `ATLAS_BASE_URL` | `https://atlasbus.by` | Atlasbus API base URL used for account linking and ordering |
 | `ATLAS_FIREBASE_API_KEY` | public web key | Firebase Web API key of the Atlasbus project |
 | `ATLAS_APP_VERSION` | `2.72.0` | Atlasbus web app version used for the SMS code signature |
 | `ATLAS_TOKEN_KEY` | development default | secret used to encrypt stored Atlasbus refresh tokens; set a long random value in production |
 | `LOG_LEVEL` | `INFO` | log level |
-| `LOG_DIR` | `logs` | JSON log directory |
 | `TIMEZONE` | `Europe/Minsk` | application timezone |
 | `ENVIRONMENT` | `production` | `development`, `production` or `test` |
 | `SCHEDULER_ENABLED` | `true` | run the in-process scheduler |
@@ -200,9 +201,13 @@ the user to `banned_users` and the bot ignores every later update from them.
 
 ## Logging
 
-The app writes JSON logs to stdout and to a rotating file in `LOG_DIR`.
+The app writes JSON logs to stdout only. In Docker Compose use `docker compose logs -f bot`
+to read them; container log rotation is configured in `docker-compose.yml`.
 Every record contains `timestamp`, `level`, `logger`, `event` and any action-specific
 fields such as `user_id`, `travel_date`, `duration_ms` or `error`.
+Requests to the Atlasbus website are logged as `atlas.request` / `atlas.response`
+(and `provider.request` / `provider.response` for ride search) for integration
+troubleshooting.
 
 Sensitive values are masked before rendering:
 
@@ -221,7 +226,7 @@ The test suite uses:
 - unit tests for value objects, formatters and the natural-language parser;
 - integration tests for use cases with a real temporary SQLite database;
 - repository and migration tests, including a synthetic legacy database;
-- route.by adapter tests against a local aiohttp server;
+- ride search adapter tests against a local aiohttp server;
 - aiogram 3.34's built-in `aiogram.test` toolkit for handler flows: a real `Dispatcher`,
   real filters and FSM, fake in-memory Telegram, no network and no bot token.
 
@@ -298,8 +303,8 @@ history. The automated release pull request follows the same rule.
 
 ## Transport API
 
-The adapter uses `https://route.by/api/search` and can fail over to
-`https://atlasbus.by`. Both domains currently return the same payload. The base URL and
+The adapter uses `https://atlasbus.by/api/search` by default and can fail over to
+`https://route.by`. Both domains currently return the same payload. The base URL and
 fallbacks are configurable through environment variables.
 
 ## License

@@ -95,7 +95,6 @@ def test_format_system_status() -> None:
         reminder_track_time=NOW,
         reminder_track_execution_time=1.5,
         reminder_notify_time=NOW,
-        logs_clear_time=NOW,
     )
     text = format_system_status(state, NOW)
     assert "Система" in text

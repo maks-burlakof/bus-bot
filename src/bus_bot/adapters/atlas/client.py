@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from datetime import UTC, date, datetime
 from typing import Any
 from urllib.parse import quote
@@ -29,6 +30,11 @@ from bus_bot.ports.atlas import (
 )
 
 logger = structlog.get_logger(__name__)
+_LONG_DIGITS = re.compile(r"\d{7,}")
+
+
+def _log_url(url: str) -> str:
+    return _LONG_DIGITS.sub(lambda match: f"***{match.group(0)[-2:]}", url)
 
 
 def _error_message(payload: Any, default: str) -> str:
@@ -105,6 +111,14 @@ class AtlasApiClient:
     ) -> Any:
         session = await self._get_session()
         url = f"{self._base_url}{path}"
+        log_url = _log_url(url)
+        logger.info(
+            "atlas.request",
+            method=method,
+            url=log_url,
+            params=params,
+            body=json,
+        )
         try:
             async with session.request(
                 method,
@@ -116,12 +130,26 @@ class AtlasApiClient:
                 status = response.status
                 text = await response.text()
         except (aiohttp.ClientError, TimeoutError) as error:
+            logger.warning(
+                "atlas.request_failed",
+                method=method,
+                url=log_url,
+                error=type(error).__name__,
+                detail=str(error),
+            )
             raise AtlasError("Сервис Atlasbus недоступен") from error
         payload: Any
         try:
             payload = await self._decode(text)
         except ValueError:
             payload = None
+        logger.info(
+            "atlas.response",
+            method=method,
+            url=log_url,
+            status=status,
+            body=payload if payload is not None else text[:500],
+        )
         if status == 429:
             seconds = 30
             if isinstance(payload, dict):
@@ -163,13 +191,20 @@ class AtlasApiClient:
                 status = response.status
                 text = await response.text()
         except (aiohttp.ClientError, TimeoutError) as error:
+            logger.warning(
+                "atlas.firebase_request_failed",
+                error=type(error).__name__,
+                detail=str(error),
+            )
             raise AtlasError("Сервис авторизации Atlasbus недоступен") from error
         try:
             payload = await self._decode(text)
         except ValueError:
             payload = None
+        logger.info("atlas.firebase_response", status=status)
         if status >= 400:
             message = _error_message(payload, "Ошибка авторизации Firebase")
+            logger.warning("atlas.firebase_error", status=status, message=message)
             if expired_on_error:
                 raise AtlasSessionExpiredError(message)
             raise AtlasAuthError(message)
