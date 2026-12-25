@@ -9,7 +9,6 @@ services:
         required: false
     environment:
       DATABASE_PATH: /data/users.db
-      LOG_DIR: /data/logs
       TZ: Europe/Minsk
     volumes:
       - ./data:/data

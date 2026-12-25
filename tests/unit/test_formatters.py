@@ -10,7 +10,6 @@ from bus_bot.drivers.telegram.formatters import (
     format_date_short,
     format_date_track,
     format_free_seats,
-    format_log_filename,
     format_relative,
     format_search_results,
     format_system_datetime,
@@ -33,7 +32,6 @@ def test_system_formats() -> None:
     now = datetime(2026, 12, 5, 15, 31, tzinfo=ZoneInfo("Europe/Minsk"))
     assert format_system_datetime(value) == "5 дек, сб  15:30"
     assert format_relative(value, now) == "1 мин."
-    assert format_log_filename(value) == "5 дек 2026, 15:30:00"
 
 
 def test_free_seats_text() -> None:

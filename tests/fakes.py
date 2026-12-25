@@ -75,7 +75,7 @@ def make_ride(
 
 @dataclass
 class FakeRideProvider:
-    domain: str = "https://route.by"
+    domain: str = "https://atlasbus.by"
     rides: list[Ride] = field(default_factory=lambda: [make_ride(), make_ride("06:00", "10:10", 40, 2)])
     fail: bool = False
     searches: list[tuple[str, str, date]] = field(default_factory=list)
@@ -102,7 +102,7 @@ class FakeRideProvider:
         return None
 
     def build_ticket_url(self, city_from: str, city_to: str, travel_date: date) -> str:
-        return f"https://route.by/ticket?from={city_from}&to={city_to}&date={travel_date.isoformat()}"
+        return f"https://atlasbus.by/ticket?from={city_from}&to={city_to}&date={travel_date.isoformat()}"
 
     async def close(self) -> None:
         return None

@@ -436,7 +436,6 @@ async def _import_legacy(
                 "reminder_track_time",
                 "reminder_track_execution_time",
                 "reminder_notify_time",
-                "logs_clear_time",
             )
             for index, column in enumerate(columns, start=1):
                 value = system_row[index]

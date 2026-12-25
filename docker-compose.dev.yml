@@ -14,7 +14,6 @@ services:
       ENVIRONMENT: development
       DB_BACKEND: sqlite
       DATABASE_PATH: /data/users.db
-      LOG_DIR: /data/logs
       TZ: Europe/Minsk
     volumes:
       - ./src:/app/src

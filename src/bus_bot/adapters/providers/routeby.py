@@ -66,6 +66,7 @@ class RouteByRideProvider:
         last_error: str | None = None
         for base_url in (self._base_url, *self._fallback_urls):
             url = f"{base_url}{path}"
+            logger.info("provider.request", base_url=base_url, path=path, params=params)
             try:
                 async with session.get(url, params=params) as response:
                     if response.status != 200:
@@ -89,6 +90,14 @@ class RouteByRideProvider:
                 last_error = "invalid payload"
                 logger.warning("provider.invalid_payload", base_url=base_url)
                 continue
+            raw_rides = payload.get("rides")
+            logger.info(
+                "provider.response",
+                base_url=base_url,
+                path=path,
+                status=200,
+                rides=len(raw_rides) if isinstance(raw_rides, list) else None,
+            )
             self._active_domain = base_url
             return payload
         raise ProviderUnavailableError(last_error or "provider is unavailable")

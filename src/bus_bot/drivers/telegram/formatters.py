@@ -70,10 +70,6 @@ def format_system_datetime(value: datetime) -> str:
     return f"{value.day} {MONTHS_SHORT[value.month - 1]}, {WEEKDAYS_SHORT[value.weekday()]}  {value.strftime('%H:%M')}"
 
 
-def format_log_filename(value: datetime) -> str:
-    return f"{value.day} {MONTHS_SHORT[value.month - 1]} {value.year}, {value.strftime('%H:%M:%S')}"
-
-
 def format_relative(value: datetime, now: datetime) -> str:
     difference = now - value
     days = difference.days

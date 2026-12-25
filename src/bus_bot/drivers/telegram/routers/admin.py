@@ -8,13 +8,12 @@ import structlog
 from aiogram import F, Router
 from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, FSInputFile, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from bus_bot.domain.constants import MAX_AUTO_BOOK_TRACK_LIMIT
-from bus_bot.domain.models import SystemStateKey, User
+from bus_bot.domain.models import User
 from bus_bot.drivers.telegram.callbacks import AdminCB, AutoBookCB
 from bus_bot.drivers.telegram.filters import AdminFilter
-from bus_bot.drivers.telegram.formatters import format_log_filename
 from bus_bot.drivers.telegram.helpers import (
     callback_chat_id,
     callback_message,
@@ -179,23 +178,6 @@ async def _show_system(target: Message | CallbackQuery, container: Container) ->
         await target.answer(text, parse_mode="Markdown", reply_markup=system_keyboard())
 
 
-async def _send_logs(chat_id: int, container: Container, clear: bool) -> None:
-    path = container.settings.log_file
-    if not path.exists() or path.stat().st_size == 0:
-        await container.bot.send_message(chat_id, container.catalog.get("logs_empty"))
-        return
-    document = FSInputFile(path, filename=f"{format_log_filename(container.clock.now())} logs.log")
-    await container.bot.send_document(
-        chat_id,
-        document=document,
-        caption=f"#logs {'(Очистка выполнена)' if clear else ''}",
-        disable_notification=True,
-    )
-    if clear:
-        path.write_text("", encoding="utf-8")
-        await container.update_system_state(SystemStateKey.LOGS_CLEAR_TIME, container.clock.now())
-
-
 async def _notify_autobook_disabled(
     container: Container,
     user: User,
@@ -306,11 +288,6 @@ async def invite_codes_create_command(message: Message, container: Container) ->
 @router.message(Command("invite_codes_prune"), AdminFilter())
 async def invite_codes_prune_command(message: Message, container: Container) -> None:
     await _create_invites(message.chat.id, container, count=_count_from_command(message), prune=True)
-
-
-@router.message(Command("logs"), AdminFilter())
-async def logs_command(message: Message, container: Container) -> None:
-    await _send_logs(message.chat.id, container, "-clear" in (message.text or ""))
 
 
 @router.message(Command("system"), AdminFilter())
@@ -488,10 +465,6 @@ async def admin_callback(
     if action in {"db", "db_full"}:
         await callback.answer()
         await _show_db(chat_id, container, action == "db_full")
-        return
-    if action in {"logs", "logs_clear"}:
-        await callback.answer()
-        await _send_logs(chat_id, container, action == "logs_clear")
         return
     if action == "system":
         await callback.answer()

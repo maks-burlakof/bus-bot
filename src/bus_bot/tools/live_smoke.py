@@ -100,7 +100,6 @@ async def _run() -> int:
                     "BOT_TOKEN": token,
                     "ADMIN_CHAT_ID": "1000000001",
                     "DATABASE_PATH": str(database_path),
-                    "LOG_DIR": str(workspace / "logs"),
                     "ENVIRONMENT": "test",
                     "SCHEDULER_ENABLED": "false",
                     "AUTO_MIGRATE": "true",

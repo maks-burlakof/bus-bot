@@ -1,7 +1,5 @@
 import logging
-import logging.handlers
 import sys
-from pathlib import Path
 from typing import Any
 
 import structlog
@@ -9,11 +7,32 @@ from structlog.types import EventDict, Processor
 
 from bus_bot.config.settings import Settings
 
-_NAME_KEYS = {"username", "first_name", "last_name", "full_name", "display_name"}
+_NAME_KEYS = {
+    "username",
+    "first_name",
+    "last_name",
+    "full_name",
+    "display_name",
+    "name",
+    "firstname",
+    "lastname",
+    "surname",
+}
 _ID_KEYS = {"user_id", "chat_id", "admin_chat_id", "used_by", "created_by"}
 _CODE_KEYS = {"code", "invite_code"}
-_SECRET_KEYS = {"token", "bot_token", "password", "secret", "session", "api_hash"}
-_PHONE_KEYS = {"phone", "phone_number"}
+_SECRET_KEYS = {
+    "token",
+    "bot_token",
+    "password",
+    "secret",
+    "session",
+    "api_hash",
+    "accesstoken",
+    "idtoken",
+    "refreshtoken",
+    "smstoken",
+}
+_PHONE_KEYS = {"phone", "phone_number", "phonenumber"}
 _EMAIL_KEYS = {"email"}
 
 _SECRETS: set[str] = set()
@@ -116,7 +135,6 @@ def redact_registered_secrets(logger: Any, method_name: str, event_dict: EventDi
 
 def setup_logging(settings: Settings) -> None:
     level = getattr(logging, settings.log_level.upper(), logging.INFO)
-    settings.log_dir.mkdir(parents=True, exist_ok=True)
     register_secret(settings.bot_token.get_secret_value())
 
     shared_processors: list[Processor] = [
@@ -148,19 +166,10 @@ def setup_logging(settings: Settings) -> None:
     console_handler = logging.StreamHandler(sys.stdout)
     console_handler.setFormatter(formatter)
 
-    file_handler = logging.handlers.RotatingFileHandler(
-        settings.log_file,
-        maxBytes=10 * 1024 * 1024,
-        backupCount=5,
-        encoding="utf-8",
-    )
-    file_handler.setFormatter(formatter)
-
     root = logging.getLogger()
     root.handlers.clear()
     root.setLevel(level)
     root.addHandler(console_handler)
-    root.addHandler(file_handler)
     root.propagate = False
 
     logging.getLogger("aiogram").setLevel(logging.WARNING)
@@ -168,7 +177,5 @@ def setup_logging(settings: Settings) -> None:
     logging.getLogger("apscheduler").setLevel(logging.WARNING)
 
 
-def configure_test_logging(path: Path | None = None) -> None:
+def configure_test_logging() -> None:
     logging.basicConfig(level=logging.WARNING, stream=sys.stderr, format="%(message)s")
-    if path is not None:
-        path.parent.mkdir(parents=True, exist_ok=True)

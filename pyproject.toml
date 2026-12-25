@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "bus-bot"
 version = "3.3.0"
-description = "Telegram bot for route.by minibus availability reminders"
+description = "Telegram bot for Atlasbus minibus availability reminders"
 readme = "README.md"
 requires-python = ">=3.15"
 license = { file = "COPYING" }

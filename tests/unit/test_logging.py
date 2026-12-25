@@ -17,6 +17,9 @@ def test_masks_user_data() -> None:
         "invite_code": "ABCDEFGHIJKLMNOP",
         "token": "secret-token",
         "nested": {"username": "tester", "code": "1234567890"},
+        "accessToken": "atlas-access",
+        "refreshToken": "atlas-refresh",
+        "phoneNumber": "375291234567",
     }
     masked = mask_sensitive_data(None, "info", event)
     assert masked["username"] == "ma" + "*" * 11
@@ -28,6 +31,9 @@ def test_masks_user_data() -> None:
     assert masked["token"] == "***"
     assert masked["nested"]["username"] == "te****"
     assert masked["nested"]["code"] == "12********"
+    assert masked["accessToken"] == "***"
+    assert masked["refreshToken"] == "***"
+    assert masked["phoneNumber"] == "***67"
 
 
 def test_redacts_registered_secret() -> None:
