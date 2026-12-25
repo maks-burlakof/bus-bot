@@ -82,7 +82,7 @@ def _create_legacy_db(path: Path) -> None:
 async def test_fresh_database_migration(tmp_path: Path) -> None:
     path = tmp_path / "fresh.db"
     report = await run_migrations(path)
-    assert report.applied == [1, 2, 3, 4, 5, 6]
+    assert report.applied == [1, 2, 3, 4, 5, 6, 7]
     assert report.imported_users == 0
     connection = sqlite3.connect(path)
     try:
@@ -104,13 +104,13 @@ async def test_fresh_database_migration(tmp_path: Path) -> None:
             "auto_book_orders",
             "schema_migrations",
         } <= tables
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
         columns = {row[1] for row in connection.execute("PRAGMA table_info(users)")}
         assert {"auto_book_enabled", "auto_book_track_limit", "notify_limit", "track_limit"} <= columns
         defaults = {row[1]: row[4] for row in connection.execute("PRAGMA table_info(users)")}
         assert defaults["auto_book_enabled"] == "0"
-        assert defaults["auto_book_track_limit"] == "3"
-        assert defaults["notify_limit"] == "10"
+        assert defaults["auto_book_track_limit"] == "10"
+        assert defaults["notify_limit"] == "50"
         assert defaults["track_limit"] == "10"
     finally:
         connection.close()
@@ -123,7 +123,7 @@ async def test_legacy_database_import(tmp_path: Path) -> None:
     path = tmp_path / "legacy.db"
     _create_legacy_db(path)
     report = await run_migrations(path, "Europe/Minsk")
-    assert report.applied == [1, 2, 3, 4, 5, 6]
+    assert report.applied == [1, 2, 3, 4, 5, 6, 7]
     assert report.backup_path is not None and report.backup_path.exists()
     assert report.imported_users == 2
     assert report.imported_notify == 1
@@ -141,12 +141,12 @@ async def test_legacy_database_import(tmp_path: Path) -> None:
         assert users[0]["username"] == "tester"
         assert users[1]["username"] is None
         assert users[0]["auto_book_enabled"] == 0
-        assert users[0]["auto_book_track_limit"] == 3
+        assert users[0]["auto_book_track_limit"] == 10
         assert users[1]["auto_book_enabled"] == 0
-        assert users[1]["auto_book_track_limit"] == 3
-        assert users[0]["notify_limit"] == 10
+        assert users[1]["auto_book_track_limit"] == 10
+        assert users[0]["notify_limit"] == 50
         assert users[0]["track_limit"] == 10
-        assert users[1]["notify_limit"] == 10
+        assert users[1]["notify_limit"] == 50
         assert users[1]["track_limit"] == 10
 
         notify = connection.execute("SELECT * FROM notify_subscriptions").fetchall()
@@ -246,13 +246,13 @@ async def test_v3_database_gets_autobook_columns(tmp_path: Path) -> None:
     finally:
         connection.close()
     report = await run_migrations(path)
-    assert report.applied == [4, 5, 6]
+    assert report.applied == [4, 5, 6, 7]
     connection = sqlite3.connect(path)
     try:
         row = connection.execute(
             "SELECT auto_book_enabled, auto_book_track_limit, notify_limit, track_limit FROM users WHERE user_id = 1001"
         ).fetchone()
-        assert row == (0, 3, 10, 10)
+        assert row == (0, 10, 50, 10)
     finally:
         connection.close()
 
@@ -328,7 +328,7 @@ async def test_v4_database_migrates_tracked_rides_for_autobook(tmp_path: Path) -
         connection.close()
 
     report = await run_migrations(path)
-    assert report.applied == [5, 6]
+    assert report.applied == [5, 6, 7]
     connection = sqlite3.connect(path)
     try:
         columns = {row[1] for row in connection.execute("PRAGMA table_info(tracked_rides)")}
@@ -338,8 +338,56 @@ async def test_v4_database_migrates_tracked_rides_for_autobook(tmp_path: Path) -
         connection.execute("UPDATE tracked_rides SET status = 'booked', auto_book = 1 WHERE id = 1")
         row = connection.execute("SELECT status, auto_book FROM tracked_rides WHERE id = 1").fetchone()
         assert row == ("booked", 1)
+        user_row = connection.execute(
+            "SELECT auto_book_track_limit, notify_limit, track_limit FROM users WHERE user_id = 1001"
+        ).fetchone()
+        assert user_row == (10, 50, 10)
         tables = {item[0] for item in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         assert {"atlas_accounts", "passenger_profiles", "auto_book_orders"} <= tables
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
+    finally:
+        connection.close()
+
+
+async def test_v6_database_gets_new_default_limits(tmp_path: Path) -> None:
+    path = tmp_path / "v6.db"
+    connection = sqlite3.connect(path)
+    try:
+        connection.executescript(
+            """
+            CREATE TABLE schema_migrations (
+                version INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                applied_at TEXT NOT NULL
+            ) STRICT;
+            INSERT INTO schema_migrations VALUES (1, 'initial_schema', '2026-01-01T00:00:00Z');
+            INSERT INTO schema_migrations VALUES (2, 'legacy_import', '2026-01-01T00:00:00Z');
+            INSERT INTO schema_migrations VALUES (3, 'access_requests_and_bans', '2026-01-01T00:00:00Z');
+            INSERT INTO schema_migrations VALUES (4, 'user_autobook_settings', '2026-01-01T00:00:00Z');
+            INSERT INTO schema_migrations VALUES (5, 'atlas_autobook', '2026-01-01T00:00:00Z');
+            INSERT INTO schema_migrations VALUES (6, 'user_action_limits', '2026-01-01T00:00:00Z');
+            CREATE TABLE users (
+                user_id INTEGER PRIMARY KEY,
+                auto_book_track_limit INTEGER NOT NULL DEFAULT 3,
+                notify_limit INTEGER NOT NULL DEFAULT 10,
+                track_limit INTEGER NOT NULL DEFAULT 10
+            ) STRICT;
+            INSERT INTO users VALUES (1001, 3, 10, 10);
+            INSERT INTO users VALUES (1002, 5, 7, 4);
+            """
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    report = await run_migrations(path)
+    assert report.applied == [7]
+    connection = sqlite3.connect(path)
+    try:
+        rows = connection.execute(
+            "SELECT user_id, auto_book_track_limit, notify_limit, track_limit FROM users ORDER BY user_id"
+        ).fetchall()
+        assert rows == [(1001, 10, 50, 10), (1002, 5, 7, 4)]
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
     finally:
         connection.close()

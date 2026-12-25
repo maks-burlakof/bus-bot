@@ -5,6 +5,8 @@ import pytest
 from bus_bot.adapters.db.sqlite import SqliteDatabase
 from bus_bot.domain.constants import (
     DEFAULT_AUTO_BOOK_TRACK_LIMIT,
+    DEFAULT_NOTIFY_LIMIT,
+    DEFAULT_TRACK_LIMIT,
     MAX_AUTO_BOOK_TRACK_LIMIT,
     MAX_NOTIFY_LIMIT,
     MAX_TRACK_LIMIT,
@@ -220,8 +222,8 @@ async def test_user_limits(db: SqliteDatabase, clock: FixedClock) -> None:
         timezone="Europe/Minsk",
         now=clock.now(),
     )
-    assert created.notify_limit == 10
-    assert created.track_limit == 10
+    assert created.notify_limit == DEFAULT_NOTIFY_LIMIT
+    assert created.track_limit == DEFAULT_TRACK_LIMIT
     use_case = SetUserLimitsUseCase(db, clock)
     updated = await use_case(profile.user_id, notify_limit=7, track_limit=4)
     assert updated is not None

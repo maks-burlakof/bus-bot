@@ -3,9 +3,15 @@ from __future__ import annotations
 import pytest
 
 from bus_bot.adapters.db.sqlite import SqliteDatabase
+from bus_bot.domain.constants import MAX_FEEDBACK_LENGTH
 from bus_bot.domain.models import FeedbackStatus, SystemStateKey, TelegramProfile, UserRole
 from bus_bot.use_cases.announcements import SendAnnouncementUseCase
-from bus_bot.use_cases.feedback import FeedbackResult, SubmitFeedbackUseCase
+from bus_bot.use_cases.feedback import (
+    FeedbackResult,
+    FeedbackValidation,
+    SubmitFeedbackUseCase,
+    validate_feedback_text,
+)
 from bus_bot.use_cases.invites import GenerateInviteCodesUseCase, ListInviteCodesUseCase
 from bus_bot.use_cases.system import (
     GetSystemStatusUseCase,
@@ -78,6 +84,16 @@ async def test_send_announcement(
     assert len(notifier.announcements) == 2
 
 
+def test_feedback_text_validation() -> None:
+    assert validate_feedback_text("  Hello admin  ") == (FeedbackValidation.OK, "Hello admin")
+    assert validate_feedback_text("   \n ") == (FeedbackValidation.EMPTY, "")
+    too_long = "x" * (MAX_FEEDBACK_LENGTH + 1)
+    validation, normalized = validate_feedback_text(too_long)
+    assert validation is FeedbackValidation.TOO_LONG
+    assert normalized == too_long
+    assert validate_feedback_text("x" * MAX_FEEDBACK_LENGTH)[0] is FeedbackValidation.OK
+
+
 async def test_submit_feedback(
     db: SqliteDatabase,
     clock: FixedClock,
@@ -86,10 +102,19 @@ async def test_submit_feedback(
 ) -> None:
     stored = await db.users.get(user.user_id)
     assert stored is not None
-    outcome = await SubmitFeedbackUseCase(db, clock, notifier)(stored, "Hello admin")
+    use_case = SubmitFeedbackUseCase(db, clock, notifier)
+    outcome = await use_case(stored, "  Hello admin  ")
     assert outcome.result is FeedbackResult.SENT
     assert outcome.feedback.status is FeedbackStatus.SENT
+    assert outcome.feedback.text == "Hello admin"
     assert notifier.feedback == [(stored, "Hello admin")]
+
+    with pytest.raises(ValueError):
+        await use_case(stored, "   ")
+    with pytest.raises(ValueError):
+        await use_case(stored, "x" * (MAX_FEEDBACK_LENGTH + 1))
+    assert len(await db.feedback.list_recent(10)) == 1
+    assert len(notifier.feedback) == 1
 
 
 async def test_system_state(db: SqliteDatabase, clock: FixedClock) -> None:

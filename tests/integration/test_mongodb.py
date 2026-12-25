@@ -32,8 +32,8 @@ async def test_mongodb_repositories() -> None:
         )
         assert created.user_id == profile.user_id
         assert not created.auto_book_enabled
-        assert created.auto_book_track_limit == 3
-        assert created.notify_limit == 10
+        assert created.auto_book_track_limit == 10
+        assert created.notify_limit == 50
         assert created.track_limit == 10
         auto = await db.users.set_auto_book(profile.user_id, enabled=True, limit=5, now=clock.now())
         assert auto is not None and auto.auto_book_enabled and auto.auto_book_track_limit == 5

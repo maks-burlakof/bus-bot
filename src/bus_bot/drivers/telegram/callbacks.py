@@ -54,6 +54,7 @@ class FavoriteCB(CallbackData, prefix="fav"):
 class AdminCB(CallbackData, prefix="admin"):
     action: str
     page: int = 0
+    autobook: bool = True
 
 
 class AdminUserCB(CallbackData, prefix="adminuser"):

@@ -8,6 +8,11 @@ from typing import Any
 
 import aiosqlite
 
+from bus_bot.domain.constants import (
+    DEFAULT_AUTO_BOOK_TRACK_LIMIT,
+    DEFAULT_NOTIFY_LIMIT,
+    DEFAULT_TRACK_LIMIT,
+)
 from bus_bot.domain.models import (
     AccessRequest,
     AccessRequestStatus,
@@ -448,8 +453,9 @@ class SqliteUserRepository:
         stamp = _iso(now)
         await self._db.execute(
             "INSERT INTO users (user_id, chat_id, username, first_name, last_name, language_code, "
-            "is_active, role, timezone, created_at, updated_at, last_seen_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id) DO NOTHING",
+            "is_active, role, timezone, created_at, updated_at, last_seen_at, "
+            "auto_book_track_limit, notify_limit, track_limit) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id) DO NOTHING",
             (
                 profile.user_id,
                 profile.chat_id,
@@ -463,6 +469,9 @@ class SqliteUserRepository:
                 stamp,
                 stamp,
                 stamp,
+                DEFAULT_AUTO_BOOK_TRACK_LIMIT,
+                DEFAULT_NOTIFY_LIMIT,
+                DEFAULT_TRACK_LIMIT,
             ),
         )
         user = await self.get(profile.user_id)

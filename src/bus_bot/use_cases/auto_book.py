@@ -62,6 +62,13 @@ class AutoBookOverview:
     active_tracks: int
 
 
+@dataclass(frozen=True, slots=True)
+class AutoBookTestResult:
+    ok: bool
+    order: AutoBookOrder | None = None
+    error: str | None = None
+
+
 class GetAutoBookOverviewUseCase:
     def __init__(self, db: Database) -> None:
         self._db = db

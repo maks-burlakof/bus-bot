@@ -11,6 +11,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
 
 from bus_bot import __version__
+from bus_bot.domain.constants import MAX_FEEDBACK_LENGTH
 from bus_bot.domain.models import User, UserRole
 from bus_bot.drivers.telegram.filters import AllowedUserFilter, profile_from_message
 from bus_bot.drivers.telegram.helpers import (
@@ -38,6 +39,7 @@ from bus_bot.drivers.telegram.screen import (
 )
 from bus_bot.drivers.telegram.states import FeedbackStates, RegisterStates
 from bus_bot.use_cases.access import AccessRequestResult
+from bus_bot.use_cases.feedback import FeedbackValidation, validate_feedback_text
 from bus_bot.use_cases.invites import RegisterOutcome, RegisterResult
 
 if TYPE_CHECKING:
@@ -348,11 +350,28 @@ async def feedback_text(message: Message, state: FSMContext, container: Containe
     if profile is None:
         return
     await container.start_user(profile)
-    text = message.text or ""
-    full_name = message.from_user.full_name if message.from_user else ""
-    body = (
-        container.catalog.get("feedback_confirm") + "\n\n" + container.catalog.get("feedback_admin") % (full_name, text)
-    )
+    validation, text = validate_feedback_text(message.text or "")
+    if validation is FeedbackValidation.EMPTY:
+        await show_state_screen(
+            message,
+            container,
+            state,
+            container.catalog.get("feedback_empty"),
+            reply_markup=cancel_confirm_keyboard("feedback"),
+            parse_mode=None,
+        )
+        return
+    if validation is FeedbackValidation.TOO_LONG:
+        await show_state_screen(
+            message,
+            container,
+            state,
+            container.catalog.get("feedback_too_long") % MAX_FEEDBACK_LENGTH,
+            reply_markup=cancel_confirm_keyboard("feedback"),
+            parse_mode=None,
+        )
+        return
+    body = container.catalog.get("feedback_confirm") + "\n\n" + text
     await state.update_data(feedback_text=text)
     await state.set_state(FeedbackStates.waiting_for_confirmation)
     await show_state_screen(
@@ -360,11 +379,7 @@ async def feedback_text(message: Message, state: FSMContext, container: Containe
         container,
         state,
         body,
-        reply_markup=confirm_keyboard(
-            "feedback",
-            "📩 Да, отправить!",
-            "🫣 Ой, я передумал",
-        ),
+        reply_markup=confirm_keyboard("feedback", "Отправить", "Отмена"),
         parse_mode=None,
     )
 

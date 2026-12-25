@@ -12,7 +12,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message, ReplyKeyboardMarkup
 
 from bus_bot.domain.constants import MAX_AUTO_BOOK_TRACK_LIMIT, MAX_NOTIFY_LIMIT, MAX_TRACK_LIMIT
-from bus_bot.domain.models import User, UserRole
+from bus_bot.domain.models import AtlasAccountStatus, User, UserRole
 from bus_bot.drivers.telegram.callbacks import AdminCB, AdminUserCB, LogsCB
 from bus_bot.drivers.telegram.helpers import (
     ensure_admin_callback,
@@ -31,6 +31,7 @@ from bus_bot.drivers.telegram.keyboards import (
     access_reply_keyboard,
     access_requests_keyboard,
     admin_keyboard,
+    admin_test_settings_keyboard,
     admin_user_keyboard,
     back_keyboard,
     confirm_keyboard,
@@ -501,6 +502,34 @@ async def exit_confirm(message: Message, state: FSMContext, container: Container
     )
 
 
+async def _autobook_test_ready(container: Container, user_id: int) -> bool:
+    overview = await container.autobook_overview(user_id)
+    return bool(
+        overview is not None
+        and overview.user.auto_book_enabled
+        and overview.account is not None
+        and overview.account.status is AtlasAccountStatus.ACTIVE
+        and overview.profile is not None
+    )
+
+
+async def _show_test_settings(callback: CallbackQuery, container: Container, *, autobook: bool) -> None:
+    ready = await _autobook_test_ready(container, callback.from_user.id)
+    mode = "Track + Autobook" if autobook else "Только Track"
+    hint = container.catalog.get("admin_test_autobook_hint_on" if autobook else "admin_test_autobook_hint_off")
+    status_line = ""
+    if autobook:
+        status_line = container.catalog.get("admin_test_ready" if ready else "admin_test_not_ready")
+    text = container.catalog.dynamic("admin_test_settings")(mode, hint, status_line)
+    await show_screen(
+        callback,
+        container,
+        text,
+        reply_markup=admin_test_settings_keyboard(autobook=autobook),
+        parse_mode="HTML",
+    )
+
+
 @router.callback_query(AdminCB.filter())
 async def admin_callback(
     callback: CallbackQuery,
@@ -565,7 +594,20 @@ async def admin_callback(
     if action == "test":
         await state.clear()
         await callback.answer()
-        await run_test_track(callback, container)
+        await _show_test_settings(callback, container, autobook=True)
+        return
+    if action == "test_settings":
+        await state.clear()
+        await callback.answer()
+        await _show_test_settings(callback, container, autobook=callback_data.autobook)
+        return
+    if action == "test_run":
+        await state.clear()
+        if callback_data.autobook and not await _autobook_test_ready(container, callback.from_user.id):
+            await callback.answer(container.catalog.get("admin_test_not_ready_alert"), show_alert=True)
+            return
+        await callback.answer()
+        await run_test_track(callback, container, autobook=callback_data.autobook)
         return
     if action == "exit":
         await callback.answer()

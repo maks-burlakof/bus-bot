@@ -17,7 +17,7 @@ from bus_bot.adapters.providers.routeby import RouteByRideProvider
 from bus_bot.adapters.security import FernetTokenCipher
 from bus_bot.adapters.telegram.notifier import AiogramNotifier
 from bus_bot.config.settings import Settings
-from bus_bot.domain.models import SystemStateKey
+from bus_bot.domain.models import Ride, SystemStateKey, TrackedRide, User
 from bus_bot.drivers.telegram.middleware import (
     BannedUserMiddleware,
     ContextMiddleware,
@@ -35,6 +35,7 @@ from bus_bot.use_cases.atlas_auth import (
     VerifyAtlasCodeUseCase,
 )
 from bus_bot.use_cases.auto_book import (
+    AutoBookTestResult,
     AutoBookTicketUseCase,
     CancelAutoBookOrderUseCase,
     GetAutoBookOverviewUseCase,
@@ -312,6 +313,48 @@ class Container:
                 SystemStateKey.REMINDER_TRACK_EXECUTION_TIME,
                 duration,
             )
+
+    async def run_autobook_test(
+        self,
+        user: User,
+        track: TrackedRide,
+        ride: Ride,
+    ) -> AutoBookTestResult:
+        ticket_url = self.provider.build_ticket_url(
+            track.city_from,
+            track.city_to,
+            track.travel_date,
+        )
+        delivery = await self.notifier.send_seats_available(
+            user,
+            track,
+            ticket_url,
+            auto_book=True,
+        )
+        try:
+            order = await self.auto_book_ticket(track, user, ride)
+        except Exception as error:
+            message = describe_auto_book_error(error)
+            logger.warning(
+                "autobook.test_failed",
+                user_id=user.user_id,
+                track_id=track.id,
+                error=type(error).__name__,
+            )
+            await self.notifier.send_auto_book_failure(user, track, message)
+            if delivery.ok:
+                await self.mark_track_found(track.id, ride.free_seats, ride.price)
+            return AutoBookTestResult(ok=False, error=message)
+        order_url = f"{self.settings.atlas_base_url.rstrip('/')}/order/{order.atlas_order_id}"
+        await self.notifier.send_auto_book_success(user, order, order_url)
+        await self.mark_track_booked(track.id)
+        logger.info(
+            "autobook.test_booked",
+            user_id=user.user_id,
+            track_id=track.id,
+            order_id=order.atlas_order_id,
+        )
+        return AutoBookTestResult(ok=True, order=order)
 
     async def run_notify_job(self) -> None:
         started = perf_counter()
