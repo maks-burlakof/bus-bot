@@ -15,6 +15,10 @@ from bus_bot.domain.models import (
     AccessRequest,
     AccessRequestStatus,
     Announcement,
+    AtlasAccount,
+    AtlasAccountStatus,
+    AutoBookOrder,
+    AutoBookOrderStatus,
     BannedUser,
     FavoriteRoute,
     FeedbackMessage,
@@ -22,6 +26,7 @@ from bus_bot.domain.models import (
     InviteCode,
     NotifyStatus,
     NotifySubscription,
+    PassengerProfile,
     SearchHistoryEntry,
     SystemState,
     SystemStateKey,
@@ -129,6 +134,7 @@ def _track(doc: Document) -> TrackedRide:
         created_at=_dt(doc["created_at"]),
         updated_at=_dt(doc["updated_at"]),
         found_at=_opt_dt(doc.get("found_at")),
+        auto_book=bool(doc.get("auto_book", False)),
     )
 
 
@@ -178,6 +184,53 @@ def _announcement(doc: Document) -> Announcement:
     )
 
 
+def _atlas_account(doc: Document) -> AtlasAccount:
+    return AtlasAccount(
+        user_id=int(doc["_id"]),
+        phone=str(doc["phone"]),
+        atlas_user_id=int(doc["atlas_user_id"]) if doc.get("atlas_user_id") is not None else None,
+        status=AtlasAccountStatus(doc.get("status", "active")),
+        created_at=_dt(doc["created_at"]),
+        updated_at=_dt(doc["updated_at"]),
+        verified_at=_opt_dt(doc.get("verified_at")),
+    )
+
+
+def _passenger_profile(doc: Document) -> PassengerProfile:
+    return PassengerProfile(
+        user_id=int(doc["_id"]),
+        first_name=str(doc["first_name"]),
+        last_name=str(doc["last_name"]),
+        created_at=_dt(doc["created_at"]),
+        updated_at=_dt(doc["updated_at"]),
+    )
+
+
+def _auto_book_order(doc: Document) -> AutoBookOrder:
+    travel_date = doc.get("travel_date")
+    departure_time = doc.get("departure_time")
+    return AutoBookOrder(
+        id=int(doc["_id"]),
+        user_id=int(doc["user_id"]),
+        track_id=int(doc["track_id"]) if doc.get("track_id") is not None else None,
+        atlas_order_id=str(doc["atlas_order_id"]),
+        ride_id=str(doc["ride_id"]),
+        status=AutoBookOrderStatus(doc["status"]),
+        city_from=str(doc["city_from"]),
+        city_to=str(doc["city_to"]),
+        travel_date=date.fromisoformat(str(travel_date)) if travel_date else None,
+        departure_time=time.fromisoformat(str(departure_time)) if departure_time else None,
+        passenger_name=str(doc["passenger_name"]),
+        pickup_stop=str(doc["pickup_stop"]),
+        discharge_stop=str(doc["discharge_stop"]),
+        price=int(doc.get("price", 0)),
+        ticket_number=doc.get("ticket_number"),
+        error=doc.get("error"),
+        created_at=_dt(doc["created_at"]),
+        updated_at=_dt(doc["updated_at"]),
+    )
+
+
 class MongoDatabase:
     def __init__(self, url: str, database_name: str = "bus_bot") -> None:
         self._client: AsyncMongoClient[Document] = AsyncMongoClient(url, tz_aware=True)
@@ -198,6 +251,9 @@ class MongoDatabase:
         self._system = MongoSystemStateRepository(self._database["system_state"])
         self._feedback = MongoFeedbackRepository(self._database["feedback_messages"], self)
         self._announcements = MongoAnnouncementRepository(self._database["announcements"], self)
+        self._atlas_accounts = MongoAtlasAccountRepository(self._database["atlas_accounts"])
+        self._passenger_profiles = MongoPassengerProfileRepository(self._database["passenger_profiles"])
+        self._auto_book_orders = MongoAutoBookOrderRepository(self._database["auto_book_orders"], self)
 
     @property
     def users(self) -> MongoUserRepository:
@@ -243,6 +299,18 @@ class MongoDatabase:
     def announcements(self) -> MongoAnnouncementRepository:
         return self._announcements
 
+    @property
+    def atlas_accounts(self) -> MongoAtlasAccountRepository:
+        return self._atlas_accounts
+
+    @property
+    def passenger_profiles(self) -> MongoPassengerProfileRepository:
+        return self._passenger_profiles
+
+    @property
+    def auto_book_orders(self) -> MongoAutoBookOrderRepository:
+        return self._auto_book_orders
+
     async def connect(self) -> None:
         await self._client.admin.command("ping")
         await self._users.collection.create_index("chat_id")
@@ -276,6 +344,9 @@ class MongoDatabase:
             unique=True,
         )
         await self._feedback.collection.create_index([("status", 1), ("created_at", 1)])
+        await self._auto_book_orders.collection.create_index([("user_id", 1), ("created_at", 1)])
+        await self._auto_book_orders.collection.create_index("track_id")
+        await self._auto_book_orders.collection.create_index("atlas_order_id", unique=True)
 
     async def drop(self) -> None:
         await self._client.drop_database(self._database.name)
@@ -750,6 +821,7 @@ class MongoTrackRepository:
                 "created_at": now,
                 "updated_at": now,
                 "found_at": None,
+                "auto_book": False,
             }
         )
         track = await self.get(track_id)
@@ -764,7 +836,7 @@ class MongoTrackRepository:
         now: datetime,
     ) -> TrackedRide | None:
         values: dict[str, Any] = {"status": status.value, "updated_at": now}
-        if status is TrackStatus.FOUND:
+        if status in {TrackStatus.FOUND, TrackStatus.BOOKED}:
             values["found_at"] = now
         document = await self.collection.find_one_and_update(
             {"_id": track_id, "status": "active"},
@@ -862,6 +934,23 @@ class MongoTrackRepository:
                 }
             },
         )
+
+    async def set_auto_book(
+        self,
+        track_id: int,
+        user_id: int,
+        enabled: bool,
+        now: datetime,
+    ) -> TrackedRide | None:
+        document = await self.collection.find_one_and_update(
+            {"_id": track_id, "user_id": user_id, "status": "active"},
+            {"$set": {"auto_book": enabled, "updated_at": now}},
+            return_document=ReturnDocument.AFTER,
+        )
+        return _track(document) if document else None
+
+    async def count_active_auto_book(self, user_id: int) -> int:
+        return int(await self.collection.count_documents({"user_id": user_id, "status": "active", "auto_book": True}))
 
     async def count_active(self) -> int:
         return int(await self.collection.count_documents({"status": "active"}))
@@ -1128,3 +1217,200 @@ class MongoAnnouncementRepository:
             {"_id": announcement_id},
             {"$set": {"sent_count": sent, "failed_count": failed}},
         )
+
+
+class MongoAtlasAccountRepository:
+    def __init__(self, collection: Collection) -> None:
+        self.collection = collection
+
+    async def get(self, user_id: int) -> AtlasAccount | None:
+        document = await self.collection.find_one({"_id": user_id})
+        return _atlas_account(document) if document else None
+
+    async def get_refresh_token(self, user_id: int) -> str | None:
+        document = await self.collection.find_one({"_id": user_id}, {"refresh_token": 1})
+        if not document:
+            return None
+        token = document.get("refresh_token")
+        return str(token) if token else None
+
+    async def upsert(
+        self,
+        user_id: int,
+        *,
+        phone: str,
+        atlas_user_id: int | None,
+        refresh_token: str,
+        now: datetime,
+    ) -> AtlasAccount:
+        await self.collection.update_one(
+            {"_id": user_id},
+            {
+                "$set": {
+                    "phone": phone,
+                    "atlas_user_id": atlas_user_id,
+                    "refresh_token": refresh_token,
+                    "status": AtlasAccountStatus.ACTIVE.value,
+                    "updated_at": now,
+                    "verified_at": now,
+                },
+                "$setOnInsert": {"created_at": now},
+            },
+            upsert=True,
+        )
+        account = await self.get(user_id)
+        if account is None:
+            raise RuntimeError("Failed to save atlas account")
+        return account
+
+    async def update_tokens(
+        self,
+        user_id: int,
+        *,
+        refresh_token: str,
+        atlas_user_id: int | None,
+        now: datetime,
+    ) -> AtlasAccount | None:
+        values: dict[str, Any] = {"refresh_token": refresh_token, "updated_at": now}
+        if atlas_user_id is not None:
+            values["atlas_user_id"] = atlas_user_id
+        document = await self.collection.find_one_and_update(
+            {"_id": user_id},
+            {"$set": values},
+            return_document=ReturnDocument.AFTER,
+        )
+        return _atlas_account(document) if document else None
+
+    async def set_status(
+        self,
+        user_id: int,
+        status: AtlasAccountStatus,
+        now: datetime,
+    ) -> AtlasAccount | None:
+        document = await self.collection.find_one_and_update(
+            {"_id": user_id},
+            {"$set": {"status": status.value, "updated_at": now}},
+            return_document=ReturnDocument.AFTER,
+        )
+        return _atlas_account(document) if document else None
+
+    async def delete(self, user_id: int) -> bool:
+        result = await self.collection.delete_one({"_id": user_id})
+        return int(result.deleted_count) > 0
+
+
+class MongoPassengerProfileRepository:
+    def __init__(self, collection: Collection) -> None:
+        self.collection = collection
+
+    async def get(self, user_id: int) -> PassengerProfile | None:
+        document = await self.collection.find_one({"_id": user_id})
+        return _passenger_profile(document) if document else None
+
+    async def save(
+        self,
+        user_id: int,
+        first_name: str,
+        last_name: str,
+        now: datetime,
+    ) -> PassengerProfile:
+        await self.collection.update_one(
+            {"_id": user_id},
+            {
+                "$set": {"first_name": first_name, "last_name": last_name, "updated_at": now},
+                "$setOnInsert": {"created_at": now},
+            },
+            upsert=True,
+        )
+        profile = await self.get(user_id)
+        if profile is None:
+            raise RuntimeError("Failed to save passenger profile")
+        return profile
+
+    async def delete(self, user_id: int) -> bool:
+        result = await self.collection.delete_one({"_id": user_id})
+        return int(result.deleted_count) > 0
+
+
+class MongoAutoBookOrderRepository:
+    def __init__(self, collection: Collection, db: MongoDatabase) -> None:
+        self.collection = collection
+        self._db = db
+
+    async def create(
+        self,
+        user_id: int,
+        *,
+        track_id: int | None,
+        atlas_order_id: str,
+        ride_id: str,
+        status: AutoBookOrderStatus,
+        city_from: str,
+        city_to: str,
+        travel_date: date | None,
+        departure_time: time | None,
+        passenger_name: str,
+        pickup_stop: str,
+        discharge_stop: str,
+        price: int,
+        ticket_number: str | None,
+        error: str | None,
+        now: datetime,
+    ) -> AutoBookOrder:
+        order_id = await self._db.next_id("auto_book_orders")
+        await self.collection.insert_one(
+            {
+                "_id": order_id,
+                "user_id": user_id,
+                "track_id": track_id,
+                "atlas_order_id": atlas_order_id,
+                "ride_id": ride_id,
+                "status": status.value,
+                "city_from": city_from,
+                "city_to": city_to,
+                "travel_date": travel_date.isoformat() if travel_date else None,
+                "departure_time": departure_time.strftime("%H:%M") if departure_time else None,
+                "passenger_name": passenger_name,
+                "pickup_stop": pickup_stop,
+                "discharge_stop": discharge_stop,
+                "price": price,
+                "ticket_number": ticket_number,
+                "error": error,
+                "created_at": now,
+                "updated_at": now,
+            }
+        )
+        order = await self.get(order_id)
+        if order is None:
+            raise RuntimeError("Failed to create auto-book order")
+        return order
+
+    async def get(self, order_id: int) -> AutoBookOrder | None:
+        document = await self.collection.find_one({"_id": order_id})
+        return _auto_book_order(document) if document else None
+
+    async def update_status(
+        self,
+        order_id: int,
+        status: AutoBookOrderStatus,
+        *,
+        ticket_number: str | None = None,
+        error: str | None = None,
+        now: datetime,
+    ) -> AutoBookOrder | None:
+        values: dict[str, Any] = {"status": status.value, "error": error, "updated_at": now}
+        if ticket_number is not None:
+            values["ticket_number"] = ticket_number
+        document = await self.collection.find_one_and_update(
+            {"_id": order_id},
+            {"$set": values},
+            return_document=ReturnDocument.AFTER,
+        )
+        return _auto_book_order(document) if document else None
+
+    async def get_booked_for_track(self, track_id: int) -> AutoBookOrder | None:
+        document = await self.collection.find_one(
+            {"track_id": track_id, "status": AutoBookOrderStatus.BOOKED.value},
+            sort=[("_id", -1)],
+        )
+        return _auto_book_order(document) if document else None

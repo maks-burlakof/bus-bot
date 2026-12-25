@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 import structlog
 from aiogram import Router
 from aiogram.filters import Command
+from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from bus_bot.domain.cities import CITY_BY_ID
@@ -35,6 +36,7 @@ from bus_bot.drivers.telegram.keyboards import (
     departure_time_keyboard,
     track_keyboard,
 )
+from bus_bot.drivers.telegram.routers.autobook import handle_track_autobook
 from bus_bot.use_cases.tracking import AddTrackResult, CheckTrackResult, PrepareTrackResult, RemoveTrackOutcome
 
 if TYPE_CHECKING:
@@ -215,6 +217,7 @@ async def track_callback(
     callback: CallbackQuery,
     callback_data: TrackCB,
     container: Container,
+    state: FSMContext,
 ) -> None:
     if not await ensure_active_callback(callback, container):
         return
@@ -242,6 +245,9 @@ async def track_callback(
             await show_track(callback, container)
         else:
             await start_add_track_target(callback, container, edit=True)
+        return
+    if action == "autobook":
+        await handle_track_autobook(callback, callback_data.track_id, container, state)
         return
     if action == "check":
         try:

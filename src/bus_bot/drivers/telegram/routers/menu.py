@@ -18,6 +18,7 @@ from bus_bot.drivers.telegram.helpers import (
 )
 from bus_bot.drivers.telegram.keyboards import MAIN_MENU_BUTTON, more_keyboard
 from bus_bot.drivers.telegram.routers.admin import show_admin_panel
+from bus_bot.drivers.telegram.routers.autobook import show_autobook
 from bus_bot.drivers.telegram.routers.notify import show_notify
 from bus_bot.drivers.telegram.routers.search import show_favorites, show_search
 from bus_bot.drivers.telegram.routers.track import show_track
@@ -120,6 +121,10 @@ async def menu_callback(
     if action == "admin":
         await callback.answer()
         await show_admin_panel(callback, container)
+        return
+    if action == "autobook":
+        await callback.answer()
+        await show_autobook(callback, container)
         return
     if action == "description":
         await callback.answer()

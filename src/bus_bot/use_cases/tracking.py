@@ -220,6 +220,7 @@ class TestTrackUseCase:
 class TrackNotification:
     user: User
     track: TrackedRide
+    ride: Ride
     ticket_url: str
     free_seats: int
     price: int | None
@@ -310,6 +311,7 @@ class TrackRidesJobUseCase:
                     TrackNotification(
                         user=user,
                         track=track,
+                        ride=ride,
                         ticket_url=self._provider.build_ticket_url(
                             track.city_from,
                             track.city_to,
@@ -334,3 +336,12 @@ class MarkTrackFoundUseCase:
             price=price,
             now=self._clock.now(),
         )
+
+
+class MarkTrackBookedUseCase:
+    def __init__(self, db: Database, clock: Clock) -> None:
+        self._db = db
+        self._clock = clock
+
+    async def __call__(self, track_id: int) -> None:
+        await self._db.tracks.update_status(track_id, TrackStatus.BOOKED, self._clock.now())

@@ -12,7 +12,7 @@ import aiosqlite
 
 logger = logging.getLogger(__name__)
 
-LATEST_VERSION = 4
+LATEST_VERSION = 5
 _NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
 
 _SCHEMA_STATEMENTS: tuple[str, ...] = (
@@ -66,11 +66,12 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
             departure_time GLOB '[0-9][0-9]:[0-9][0-9]'
         ),
         status TEXT NOT NULL DEFAULT 'active'
-            CHECK (status IN ('active', 'found', 'expired', 'cancelled')),
+            CHECK (status IN ('active', 'found', 'booked', 'expired', 'cancelled')),
         checks_count INTEGER NOT NULL DEFAULT 0 CHECK (checks_count >= 0),
         last_checked_at TEXT,
         last_free_seats INTEGER CHECK (last_free_seats IS NULL OR last_free_seats >= 0),
         last_price INTEGER CHECK (last_price IS NULL OR last_price >= 0),
+        auto_book INTEGER NOT NULL DEFAULT 0 CHECK (auto_book IN (0, 1)),
         created_at TEXT NOT NULL DEFAULT ({_NOW}),
         updated_at TEXT NOT NULL DEFAULT ({_NOW}),
         found_at TEXT,
@@ -177,6 +178,55 @@ _ACCESS_SCHEMA_STATEMENTS: tuple[str, ...] = (
     """,
 )
 
+_ATLAS_SCHEMA_STATEMENTS: tuple[str, ...] = (
+    f"""
+    CREATE TABLE IF NOT EXISTS atlas_accounts (
+        user_id INTEGER PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+        phone TEXT NOT NULL,
+        atlas_user_id INTEGER,
+        refresh_token TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'expired')),
+        created_at TEXT NOT NULL DEFAULT ({_NOW}),
+        updated_at TEXT NOT NULL DEFAULT ({_NOW}),
+        verified_at TEXT
+    ) STRICT
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS passenger_profiles (
+        user_id INTEGER PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+        first_name TEXT NOT NULL CHECK (length(first_name) > 0),
+        last_name TEXT NOT NULL CHECK (length(last_name) > 0),
+        created_at TEXT NOT NULL DEFAULT ({_NOW}),
+        updated_at TEXT NOT NULL DEFAULT ({_NOW})
+    ) STRICT
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS auto_book_orders (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+        track_id INTEGER,
+        atlas_order_id TEXT NOT NULL,
+        ride_id TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('booked', 'cancelled', 'failed')),
+        city_from TEXT NOT NULL,
+        city_to TEXT NOT NULL,
+        travel_date TEXT,
+        departure_time TEXT,
+        passenger_name TEXT NOT NULL,
+        pickup_stop TEXT NOT NULL,
+        discharge_stop TEXT NOT NULL,
+        price INTEGER NOT NULL DEFAULT 0,
+        ticket_number TEXT,
+        error TEXT,
+        created_at TEXT NOT NULL DEFAULT ({_NOW}),
+        updated_at TEXT NOT NULL DEFAULT ({_NOW})
+    ) STRICT
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_auto_book_orders_user ON auto_book_orders(user_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS idx_auto_book_orders_track ON auto_book_orders(track_id)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_auto_book_order ON auto_book_orders(atlas_order_id)",
+)
+
 
 @dataclass(slots=True)
 class MigrationReport:
@@ -248,7 +298,7 @@ async def _apply_schema(connection: aiosqlite.Connection) -> None:
             await connection.execute("ALTER TABLE invite_codes RENAME TO legacy_invite_codes")
         if await _table_exists(connection, "system"):
             await connection.execute("ALTER TABLE system RENAME TO legacy_system")
-    for statement in _SCHEMA_STATEMENTS + _ACCESS_SCHEMA_STATEMENTS:
+    for statement in _SCHEMA_STATEMENTS + _ACCESS_SCHEMA_STATEMENTS + _ATLAS_SCHEMA_STATEMENTS:
         await connection.execute(statement)
 
 
@@ -507,6 +557,75 @@ async def run_migrations(path: Path, timezone_name: str = "Europe/Minsk") -> Mig
                 await connection.rollback()
                 raise
             report.applied.append(4)
+
+        if current < 5:
+            await connection.execute("BEGIN IMMEDIATE")
+            try:
+                now = datetime.now(UTC)
+                if await _table_exists(connection, "tracked_rides") and not await _column_exists(
+                    connection, "tracked_rides", "auto_book"
+                ):
+                    await connection.execute("ALTER TABLE tracked_rides RENAME TO tracked_rides_old")
+                    await connection.execute(
+                        f"""
+                        CREATE TABLE tracked_rides (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            user_id INTEGER NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+                            travel_date TEXT NOT NULL CHECK (
+                                travel_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'
+                            ),
+                            city_from TEXT NOT NULL,
+                            city_to TEXT NOT NULL,
+                            departure_time TEXT NOT NULL CHECK (
+                                departure_time GLOB '[0-9][0-9]:[0-9][0-9]'
+                            ),
+                            status TEXT NOT NULL DEFAULT 'active'
+                                CHECK (status IN ('active', 'found', 'booked', 'expired', 'cancelled')),
+                            checks_count INTEGER NOT NULL DEFAULT 0 CHECK (checks_count >= 0),
+                            last_checked_at TEXT,
+                            last_free_seats INTEGER CHECK (last_free_seats IS NULL OR last_free_seats >= 0),
+                            last_price INTEGER CHECK (last_price IS NULL OR last_price >= 0),
+                            auto_book INTEGER NOT NULL DEFAULT 0 CHECK (auto_book IN (0, 1)),
+                            created_at TEXT NOT NULL DEFAULT ({_NOW}),
+                            updated_at TEXT NOT NULL DEFAULT ({_NOW}),
+                            found_at TEXT,
+                            CHECK (city_from <> city_to)
+                        ) STRICT
+                        """
+                    )
+                    await connection.execute(
+                        "INSERT INTO tracked_rides (id, user_id, travel_date, city_from, city_to, departure_time, "
+                        "status, checks_count, last_checked_at, last_free_seats, last_price, auto_book, "
+                        "created_at, updated_at, found_at) "
+                        "SELECT id, user_id, travel_date, city_from, city_to, departure_time, status, "
+                        "checks_count, last_checked_at, last_free_seats, last_price, 0, "
+                        "created_at, updated_at, found_at FROM tracked_rides_old"
+                    )
+                    await connection.execute("DROP TABLE tracked_rides_old")
+                    await connection.execute(
+                        "CREATE UNIQUE INDEX IF NOT EXISTS uq_track_active "
+                        "ON tracked_rides(user_id, travel_date, city_from, city_to, departure_time) "
+                        "WHERE status = 'active'"
+                    )
+                    await connection.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_track_user_status "
+                        "ON tracked_rides(user_id, status, travel_date)"
+                    )
+                    await connection.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_track_active_due "
+                        "ON tracked_rides(travel_date) WHERE status = 'active'"
+                    )
+                for statement in _ATLAS_SCHEMA_STATEMENTS:
+                    await connection.execute(statement)
+                await connection.execute(
+                    "INSERT INTO schema_migrations (version, name, applied_at) VALUES (5, ?, ?)",
+                    ("atlas_autobook", _iso(now)),
+                )
+                await connection.commit()
+            except BaseException:
+                await connection.rollback()
+                raise
+            report.applied.append(5)
 
         await connection.execute(f"PRAGMA user_version = {LATEST_VERSION}")
     finally:

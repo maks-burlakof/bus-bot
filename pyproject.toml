@@ -20,6 +20,7 @@ dependencies = [
     "structlog>=26,<27",
     "tzdata>=2026.6",
     "pymongo>=4.15,<5",
+    "cryptography>=46,<47",
 ]
 
 [project.scripts]

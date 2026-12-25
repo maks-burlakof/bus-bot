@@ -9,18 +9,35 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import BotCommandScopeChat, ErrorEvent
 
+from bus_bot.adapters.atlas import AtlasApiClient
 from bus_bot.adapters.clock import SystemClock
 from bus_bot.adapters.db.factory import build_database
 from bus_bot.adapters.db.migrations import MigrationReport, run_migrations
 from bus_bot.adapters.providers.routeby import RouteByRideProvider
+from bus_bot.adapters.security import FernetTokenCipher
 from bus_bot.adapters.telegram.notifier import AiogramNotifier
 from bus_bot.config.settings import Settings
 from bus_bot.domain.models import SystemStateKey
 from bus_bot.drivers.telegram.middleware import BannedUserMiddleware, ContextMiddleware
 from bus_bot.drivers.telegram.texts import MessageCatalog
+from bus_bot.ports.atlas import AtlasClient
 from bus_bot.ports.database import Database
+from bus_bot.ports.security import TokenCipher
 from bus_bot.use_cases.access import RequestAccessUseCase, ResolveAccessRequestUseCase
 from bus_bot.use_cases.announcements import SendAnnouncementUseCase
+from bus_bot.use_cases.atlas_auth import (
+    ExpireAtlasAccountUseCase,
+    GetAtlasIdTokenUseCase,
+    RequestAtlasCodeUseCase,
+    VerifyAtlasCodeUseCase,
+)
+from bus_bot.use_cases.auto_book import (
+    AutoBookTicketUseCase,
+    CancelAutoBookOrderUseCase,
+    SetPassengerProfileUseCase,
+    SetTrackAutoBookUseCase,
+    describe_auto_book_error,
+)
 from bus_bot.use_cases.database_view import GetDatabaseViewUseCase
 from bus_bot.use_cases.feedback import SubmitFeedbackUseCase
 from bus_bot.use_cases.invites import GenerateInviteCodesUseCase, ListInviteCodesUseCase, RegisterUserUseCase
@@ -51,6 +68,7 @@ from bus_bot.use_cases.tracking import (
     AddTrackedRideUseCase,
     CheckTrackedRideUseCase,
     ListTrackedRidesUseCase,
+    MarkTrackBookedUseCase,
     MarkTrackFoundUseCase,
     PrepareTrackSelectionUseCase,
     RemoveTrackedRideUseCase,
@@ -83,6 +101,8 @@ class Container:
         catalog: MessageCatalog,
         bot: Bot,
         dispatcher: Dispatcher,
+        atlas_client: AtlasClient | None = None,
+        token_cipher: TokenCipher | None = None,
     ) -> None:
         self.settings = settings
         self.clock = clock
@@ -92,6 +112,13 @@ class Container:
         self.catalog = catalog
         self.bot = bot
         self.dispatcher = dispatcher
+        self.atlas_client: AtlasClient = atlas_client or AtlasApiClient(
+            settings.atlas_base_url,
+            settings.atlas_firebase_api_key,
+            settings.atlas_app_version,
+            timeout=settings.request_timeout_seconds,
+        )
+        self._atlas_cipher: TokenCipher = token_cipher or FernetTokenCipher(settings.atlas_token_key.get_secret_value())
         self.shutdown_event = asyncio.Event()
 
         self.start_user = StartUserUseCase(
@@ -136,6 +163,15 @@ class Container:
         self.test_track = TestTrackUseCase(db, clock, provider)
         self.track_job = TrackRidesJobUseCase(db, clock, provider)
         self.mark_track_found = MarkTrackFoundUseCase(db, clock)
+        self.mark_track_booked = MarkTrackBookedUseCase(db, clock)
+        self.request_atlas_code = RequestAtlasCodeUseCase(self.atlas_client)
+        self.verify_atlas_code = VerifyAtlasCodeUseCase(db, clock, self.atlas_client, self._atlas_cipher)
+        self.get_atlas_id_token = GetAtlasIdTokenUseCase(db, clock, self.atlas_client, self._atlas_cipher)
+        self.expire_atlas_account = ExpireAtlasAccountUseCase(db, clock)
+        self.set_passenger_profile = SetPassengerProfileUseCase(db, clock)
+        self.set_track_auto_book = SetTrackAutoBookUseCase(db, clock)
+        self.auto_book_ticket = AutoBookTicketUseCase(db, clock, self.atlas_client, self.get_atlas_id_token)
+        self.cancel_auto_book_order = CancelAutoBookOrderUseCase(db, clock, self.atlas_client, self.get_atlas_id_token)
         self.search_rides = SearchRidesUseCase(db, clock, provider)
         self.clean_search_history = CleanSearchHistoryUseCase(db, clock)
         self.recent_searches = RecentSearchesUseCase(db)
@@ -170,6 +206,7 @@ class Container:
         return report
 
     async def shutdown(self) -> None:
+        await self.atlas_client.close()
         await self.provider.close()
         await self.db.close()
         await self.bot.session.close()
@@ -181,12 +218,49 @@ class Container:
         try:
             outcome = await self.track_job()
             sent = 0
+            booked = 0
+            failed = 0
             for notification in outcome.notifications:
+                auto_book = notification.track.auto_book and notification.user.auto_book_enabled
                 delivery = await self.notifier.send_seats_available(
                     notification.user,
                     notification.track,
                     notification.ticket_url,
+                    auto_book=auto_book,
                 )
+                if auto_book:
+                    try:
+                        order = await self.auto_book_ticket(
+                            notification.track,
+                            notification.user,
+                            notification.ride,
+                        )
+                    except Exception as error:
+                        logger.warning(
+                            "autobook.failed",
+                            user_id=notification.user.user_id,
+                            track_id=notification.track.id,
+                            error=type(error).__name__,
+                        )
+                        await self.notifier.send_auto_book_failure(
+                            notification.user,
+                            notification.track,
+                            describe_auto_book_error(error),
+                        )
+                        failed += 1
+                        if delivery.ok:
+                            await self.mark_track_found(
+                                notification.track.id,
+                                notification.free_seats,
+                                notification.price,
+                            )
+                            sent += 1
+                        continue
+                    order_url = f"{self.settings.atlas_base_url.rstrip('/')}/order/{order.atlas_order_id}"
+                    await self.notifier.send_auto_book_success(notification.user, order, order_url)
+                    await self.mark_track_booked(notification.track.id)
+                    booked += 1
+                    continue
                 if delivery.ok:
                     await self.mark_track_found(
                         notification.track.id,
@@ -200,6 +274,8 @@ class Container:
                 checked=outcome.checked,
                 expired=outcome.expired,
                 sent=sent,
+                booked=booked,
+                autobook_failed=failed,
                 duration_ms=int(duration * 1000),
             )
             if duration > 55:

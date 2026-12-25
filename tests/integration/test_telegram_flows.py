@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import random
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import time, timedelta
 
 import pytest
@@ -13,14 +14,18 @@ from aiogram.test import Blueprint, default_blueprint, detach_router
 
 from bus_bot.adapters.db.migrations import run_migrations
 from bus_bot.adapters.db.sqlite import SqliteDatabase
+from bus_bot.adapters.security import FernetTokenCipher
 from bus_bot.adapters.telegram.notifier import AiogramNotifier
 from bus_bot.bootstrap import Container
 from bus_bot.config.settings import Settings
-from bus_bot.domain.models import TelegramProfile, UserRole
+from bus_bot.domain.errors import AtlasAuthError, AtlasRateLimitError
+from bus_bot.domain.models import AtlasAccountStatus, AutoBookOrderStatus, TelegramProfile, TrackStatus, UserRole
 from bus_bot.drivers.telegram.callbacks import (
     AccessCB,
     AdminCB,
+    AtlasCB,
     AutoBookCB,
+    AutoBookOrderCB,
     CalendarCB,
     CityCB,
     ConfirmCB,
@@ -42,6 +47,7 @@ from bus_bot.drivers.telegram.router import build_root_router
 from bus_bot.drivers.telegram.routers import (
     access,
     admin,
+    autobook,
     calendar,
     cities,
     confirm,
@@ -53,7 +59,8 @@ from bus_bot.drivers.telegram.routers import (
     track,
 )
 from bus_bot.drivers.telegram.texts import MessageCatalog
-from tests.fakes import FakeRideProvider, FixedClock, make_profile, make_ride
+from bus_bot.ports.atlas import AtlasUser
+from tests.fakes import FakeAtlasClient, FakeRideProvider, FixedClock, make_profile, make_ride
 
 
 @pytest.fixture
@@ -66,7 +73,7 @@ def bot_blueprint() -> Blueprint:
 
 @pytest.fixture
 def bot_dispatcher() -> Dispatcher:
-    for module in (access, admin, calendar, cities, confirm, fallback, menu, notify, search, start, track):
+    for module in (access, admin, autobook, calendar, cities, confirm, fallback, menu, notify, search, start, track):
         detach_router(module.router)
     dispatcher = Dispatcher(storage=MemoryStorage())
     dispatcher.update.outer_middleware(ContextMiddleware())
@@ -76,12 +83,18 @@ def bot_dispatcher() -> Dispatcher:
     return dispatcher
 
 
+@pytest.fixture
+def atlas_client() -> FakeAtlasClient:
+    return FakeAtlasClient()
+
+
 @pytest_asyncio.fixture
 async def app_container(
     tmp_path,
     bot_env,
     bot_dispatcher,
     bot_user,
+    atlas_client: FakeAtlasClient,
 ) -> AsyncIterator[Container]:
     settings = Settings(
         bot_token="42:TEST",
@@ -113,6 +126,8 @@ async def app_container(
         catalog=catalog,
         bot=bot_env.bot,
         dispatcher=bot_dispatcher,
+        atlas_client=atlas_client,
+        token_cipher=FernetTokenCipher("test-key"),
     )
     bot_dispatcher["container"] = container
     yield container
@@ -174,6 +189,29 @@ async def _seed_user(container: Container, bot_user, bot_chat) -> TelegramProfil
         now=container.clock.now(),
     )
     return profile
+
+
+async def _prepare_autobook(
+    container: Container,
+    user_id: int,
+    *,
+    enabled: bool = True,
+    limit: int = 3,
+    link: bool = True,
+    profile: bool = True,
+) -> None:
+    now = container.clock.now()
+    await container.db.users.set_auto_book(user_id, enabled=enabled, limit=limit, now=now)
+    if link:
+        await container.db.atlas_accounts.upsert(
+            user_id,
+            phone="+375291234567",
+            atlas_user_id=1,
+            refresh_token=FernetTokenCipher("test-key").encrypt("refresh-token"),
+            now=now,
+        )
+    if profile:
+        await container.db.passenger_profiles.save(user_id, "Максим", "Бурлаков", now)
 
 
 def _texts(bot_chat) -> list[str]:
@@ -920,3 +958,226 @@ async def test_fallback_unknown_and_route_without_date(bot_user, bot_chat, app_c
     assert any("Выбери дату" in text for text in _texts(bot_chat))
     await bot_user.click(CalendarCB(flow="search", action="day", year=2026, month=12, day=10).pack())
     assert any("Витебск → Минск" in text for text in _texts(bot_chat))
+
+
+async def test_autobook_menu_unavailable(bot_user, bot_chat, app_container: Container) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    await bot_user.send("/menu")
+    await bot_user.click(MenuCB(action="more").pack())
+    await bot_user.click(MenuCB(action="autobook").pack())
+    assert any("Автобронирование недоступно" in text for text in _texts(bot_chat))
+
+
+async def test_autobook_auth_and_passenger_flow(
+    bot_user,
+    bot_chat,
+    app_container: Container,
+    atlas_client: FakeAtlasClient,
+) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    await app_container.db.users.set_auto_book(
+        bot_user.user.id,
+        enabled=True,
+        limit=3,
+        now=app_container.clock.now(),
+    )
+    atlas_client.user = AtlasUser(atlas_user_id=1, phone="375291234567")
+    await bot_user.send("/menu")
+    await bot_user.click(MenuCB(action="more").pack())
+    await bot_user.click(MenuCB(action="autobook").pack())
+    assert any("Аккаунт Atlasbus: не привязан" in text for text in _texts(bot_chat))
+    assert any("Пассажир: не указан" in text for text in _texts(bot_chat))
+
+    await bot_user.click(AtlasCB(action="link").pack())
+    assert any("номер телефона" in text for text in _texts(bot_chat))
+    await bot_user.send("123")
+    assert any("Не похоже" in text for text in _texts(bot_chat))
+    atlas_client.request_code_error = AtlasRateLimitError(15)
+    await bot_user.send("8 (029) 123-45-67")
+    assert any("15 сек" in text for text in _texts(bot_chat))
+    atlas_client.request_code_error = None
+    await bot_user.send("8 (029) 123-45-67")
+    assert any("Код отправлен" in text for text in _texts(bot_chat))
+    assert atlas_client.phones_requested[-1] == "375291234567"
+    atlas_client.verify_error = AtlasAuthError("bad code")
+    await bot_user.send("0000")
+    assert any("Неверный код" in text for text in _texts(bot_chat))
+    atlas_client.verify_error = None
+    await bot_user.send("1234")
+    assert any("Аккаунт Atlasbus привязан" in text for text in _texts(bot_chat))
+    account = await app_container.db.atlas_accounts.get(bot_user.user.id)
+    assert account is not None
+    assert account.status is AtlasAccountStatus.ACTIVE
+    assert account.phone == "+375291234567"
+
+    await bot_user.click(AtlasCB(action="passenger").pack())
+    assert any("имя пассажира" in text for text in _texts(bot_chat))
+    await bot_user.send(" максим ")
+    assert any("фамилию" in text for text in _texts(bot_chat))
+    await bot_user.send(" бурлаков ")
+    assert any("Пассажир сохранён" in text for text in _texts(bot_chat))
+    profile = await app_container.db.passenger_profiles.get(bot_user.user.id)
+    assert profile is not None
+    assert profile.first_name == "максим"
+    assert profile.last_name == "бурлаков"
+
+
+async def test_autobook_track_toggle_pending_setup(
+    bot_user,
+    bot_chat,
+    app_container: Container,
+    atlas_client: FakeAtlasClient,
+) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    await app_container.db.users.set_auto_book(
+        bot_user.user.id,
+        enabled=True,
+        limit=2,
+        now=app_container.clock.now(),
+    )
+    atlas_client.user = AtlasUser(atlas_user_id=1, phone="375291234567")
+    track = await app_container.db.tracks.create(
+        bot_user.user.id,
+        app_container.clock.today() + timedelta(days=2),
+        "Витебск",
+        "Минск",
+        time(4, 30),
+        app_container.clock.now(),
+    )
+    await bot_user.send("/track")
+    await bot_user.click(TrackCB(action="autobook", track_id=track.id).pack())
+    assert any("Сначала привяжи аккаунт" in text for text in _texts(bot_chat))
+    await bot_user.send("+375291234567")
+    await bot_user.send("1234")
+    assert any("Сначала укажи пассажира" in text for text in _texts(bot_chat))
+    await bot_user.send("Максим")
+    await bot_user.send("Бурлаков")
+    assert any("Автобронирование включено" in text for text in _texts(bot_chat))
+    enabled = await app_container.db.tracks.get(track.id)
+    assert enabled is not None and enabled.auto_book
+
+    await bot_user.click(TrackCB(action="autobook", track_id=track.id).pack())
+    disabled = await app_container.db.tracks.get(track.id)
+    assert disabled is not None and not disabled.auto_book
+
+
+async def test_autobook_track_toggle_limit_and_permission(
+    bot_user,
+    bot_chat,
+    app_container: Container,
+) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    await _prepare_autobook(app_container, bot_user.user.id, limit=1)
+    now = app_container.clock.now()
+    first = await app_container.db.tracks.create(
+        bot_user.user.id,
+        app_container.clock.today() + timedelta(days=2),
+        "Витебск",
+        "Минск",
+        time(4, 30),
+        now,
+    )
+    second = await app_container.db.tracks.create(
+        bot_user.user.id,
+        app_container.clock.today() + timedelta(days=2),
+        "Витебск",
+        "Минск",
+        time(6, 0),
+        now,
+    )
+    await bot_user.send("/track")
+    await bot_user.click(TrackCB(action="autobook", track_id=first.id).pack())
+    stored = await app_container.db.tracks.get(first.id)
+    assert stored is not None and stored.auto_book
+    await bot_user.click(TrackCB(action="autobook", track_id=second.id).pack())
+    blocked = await app_container.db.tracks.get(second.id)
+    assert blocked is not None and not blocked.auto_book
+
+    await app_container.db.users.set_auto_book(
+        bot_user.user.id,
+        enabled=False,
+        limit=1,
+        now=now,
+    )
+    await bot_user.send("/track")
+    await bot_user.click(TrackCB(action="autobook", track_id=second.id).pack())
+    still_blocked = await app_container.db.tracks.get(second.id)
+    assert still_blocked is not None and not still_blocked.auto_book
+
+
+async def test_track_job_autobook_success_and_cancel(
+    bot_user,
+    bot_chat,
+    app_container: Container,
+    atlas_client: FakeAtlasClient,
+) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    await _prepare_autobook(app_container, bot_user.user.id)
+    app_container.provider.rides[0] = replace(
+        app_container.provider.rides[0],
+        free_seats=2,
+        ride_id="ride-1",
+        operator_id="652",
+    )
+    track = await app_container.db.tracks.create(
+        bot_user.user.id,
+        app_container.clock.today() + timedelta(days=1),
+        "Витебск",
+        "Минск",
+        time(4, 30),
+        app_container.clock.now(),
+    )
+    await app_container.db.tracks.set_auto_book(track.id, bot_user.user.id, True, app_container.clock.now())
+    await app_container.run_track_job()
+
+    updated = await app_container.db.tracks.get(track.id)
+    assert updated is not None and updated.status is TrackStatus.BOOKED
+    order = await app_container.db.auto_book_orders.get_booked_for_track(track.id)
+    assert order is not None
+    assert order.ticket_number == "ims4:6197792"
+    assert atlas_client.confirmed_orders == ["atlas-order-1"]
+    texts = _texts(bot_chat)
+    assert any("Автобронирование включено" in text for text in texts)
+    assert any("Билет забронирован автоматически" in text for text in texts)
+
+    await bot_user.click(AutoBookOrderCB(action="cancel", order_id=order.id).pack())
+    assert atlas_client.canceled_orders == ["atlas-order-1"]
+    cancelled = await app_container.db.auto_book_orders.get(order.id)
+    assert cancelled is not None and cancelled.status is AutoBookOrderStatus.CANCELLED
+    assert any("Бронь отменена" in text for text in _texts(bot_chat))
+
+
+async def test_track_job_autobook_failure(
+    bot_user,
+    bot_chat,
+    app_container: Container,
+    atlas_client: FakeAtlasClient,
+) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    await _prepare_autobook(app_container, bot_user.user.id)
+    app_container.provider.rides[0] = replace(
+        app_container.provider.rides[0],
+        free_seats=2,
+        ride_id="ride-1",
+        operator_id="652",
+    )
+    atlas_client.confirm_error = AtlasAuthError("boom")
+    track = await app_container.db.tracks.create(
+        bot_user.user.id,
+        app_container.clock.today() + timedelta(days=1),
+        "Витебск",
+        "Минск",
+        time(4, 30),
+        app_container.clock.now(),
+    )
+    await app_container.db.tracks.set_auto_book(track.id, bot_user.user.id, True, app_container.clock.now())
+    await app_container.run_track_job()
+
+    updated = await app_container.db.tracks.get(track.id)
+    assert updated is not None and updated.status is TrackStatus.FOUND
+    assert await app_container.db.auto_book_orders.get_booked_for_track(track.id) is None
+    assert atlas_client.canceled_orders == ["atlas-order-1"]
+    texts = _texts(bot_chat)
+    assert any("Автобронирование включено" in text for text in texts)
+    assert any("Не удалось автоматически забронировать" in text for text in texts)
+    assert any("boom" in text for text in texts)

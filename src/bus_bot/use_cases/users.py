@@ -62,19 +62,47 @@ class GetUserUseCase:
         return await self._db.users.get(user_id)
 
 
+@dataclass(frozen=True, slots=True)
+class AutoBookSettingsOutcome:
+    user: User
+    disabled_track_ids: tuple[int, ...] = ()
+
+
 class SetAutoBookSettingsUseCase:
     def __init__(self, db: Database, clock: Clock) -> None:
         self._db = db
         self._clock = clock
 
-    async def __call__(self, user_id: int, *, enabled: bool, limit: int) -> User | None:
+    async def __call__(
+        self,
+        user_id: int,
+        *,
+        enabled: bool,
+        limit: int,
+    ) -> AutoBookSettingsOutcome | None:
         if not 0 <= limit <= MAX_AUTO_BOOK_TRACK_LIMIT:
             raise ValueError("auto-book track limit out of range")
-        return await self._db.users.set_auto_book(
+        now = self._clock.now()
+        updated = await self._db.users.set_auto_book(
             user_id,
             enabled=enabled,
             limit=limit,
-            now=self._clock.now(),
+            now=now,
+        )
+        if updated is None:
+            return None
+        tracks = [track for track in await self._db.tracks.list_active(user_id) if track.auto_book]
+        if not enabled:
+            to_disable = tracks
+        else:
+            ordered = sorted(tracks, key=lambda track: track.id)
+            keep = {track.id for track in ordered[:limit]}
+            to_disable = [track for track in tracks if track.id not in keep]
+        for track in to_disable:
+            await self._db.tracks.set_auto_book(track.id, user_id, False, now)
+        return AutoBookSettingsOutcome(
+            user=updated,
+            disabled_track_ids=tuple(track.id for track in to_disable),
         )
 
 
