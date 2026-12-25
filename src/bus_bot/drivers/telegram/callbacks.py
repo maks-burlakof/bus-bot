@@ -63,6 +63,7 @@ class AutoBookCB(CallbackData, prefix="autobook"):
 
 class AtlasCB(CallbackData, prefix="atlas"):
     action: str
+    passenger_id: int = 0
 
 
 class AutoBookOrderCB(CallbackData, prefix="abook"):

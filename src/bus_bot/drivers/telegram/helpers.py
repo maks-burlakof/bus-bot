@@ -1,11 +1,9 @@
 from __future__ import annotations
 
-import contextlib
 from collections.abc import Sequence
 from datetime import date, datetime
 from typing import TYPE_CHECKING
 
-from aiogram.exceptions import TelegramAPIError
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from bus_bot.domain.models import (
@@ -93,8 +91,6 @@ async def send_approved_welcome(
 ) -> None:
     user = await container.get_user(user_id)
     is_admin = _is_admin(container, chat_id, user)
-    with contextlib.suppress(TelegramAPIError):
-        await container.bot.send_sticker(chat_id, container.catalog.get("start_new_user_sticker"))
     text = container.catalog.get("start_features")
     if first_name:
         text = f"Привет, {first_name} 👋!\n\n{text}"

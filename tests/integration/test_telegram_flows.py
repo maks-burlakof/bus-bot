@@ -65,7 +65,7 @@ from bus_bot.drivers.telegram.routers import (
     track,
 )
 from bus_bot.drivers.telegram.texts import MessageCatalog
-from bus_bot.ports.atlas import AtlasUser
+from bus_bot.ports.atlas import AtlasUser, SavedPassenger
 from tests.fakes import FakeAtlasClient, FakeRideProvider, FixedClock, make_profile, make_ride
 
 
@@ -1061,12 +1061,15 @@ async def test_autobook_auth_and_passenger_flow(
     await bot_user.send("8 (029) 123-45-67")
     assert not any(message.text == "8 (029) 123-45-67" for message in bot_chat.messages)
     assert any(
-        "reCAPTCHA" in text and "Открыть Atlasbus" in text and "+375291234567" in text for text in _texts(bot_chat)
+        "Запроси код на сайте Atlasbus" in text
+        and "Открыть Atlasbus" in text
+        and "+375291234567" in text
+        and "reCAPTCHA" not in text
+        and "Прервать" not in text
+        for text in _texts(bot_chat)
     )
     assert atlas_client.phones_requested == []
     await bot_user.send("/resend")
-    assert atlas_client.phones_requested == []
-    await bot_user.click(AtlasCB(action="resend").pack())
     assert atlas_client.phones_requested == []
     atlas_client.verify_error = AtlasAuthError("bad code")
     await bot_user.send("0000")
@@ -1150,6 +1153,56 @@ async def test_autobook_setup_resumes_and_can_be_cancelled(
     assert any("имя и фамилию через пробел" in text for text in _texts(bot_chat))
     await bot_user.send("Максим Бурлаков")
     assert any("Автобронирование настроено" in text for text in _texts(bot_chat))
+
+
+async def test_autobook_select_saved_passenger(
+    bot_user,
+    bot_chat,
+    app_container: Container,
+    atlas_client: FakeAtlasClient,
+) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    await _prepare_autobook(app_container, bot_user.user.id, profile=False)
+    atlas_client.saved_passengers = [
+        SavedPassenger(id=1, first_name="Анна", last_name="Иванова"),
+        SavedPassenger(id=2, first_name="Пётр", last_name="Сидоров"),
+    ]
+    await bot_user.send("/menu")
+    await bot_user.click(MenuCB(action="autobook").pack())
+    await bot_user.click(AtlasCB(action="setup").pack())
+    assert any("Выбери пассажира из списка" in text for text in _texts(bot_chat))
+    assert "get_saved_passengers" in atlas_client.calls
+
+    await bot_user.click(AtlasCB(action="pick_passenger", passenger_id=2).pack())
+    profile = await app_container.db.passenger_profiles.get(bot_user.user.id)
+    assert profile is not None
+    assert profile.first_name == "Пётр"
+    assert profile.last_name == "Сидоров"
+    assert any("Автобронирование настроено" in text for text in _texts(bot_chat))
+
+
+async def test_autobook_custom_passenger_with_saved_list(
+    bot_user,
+    bot_chat,
+    app_container: Container,
+    atlas_client: FakeAtlasClient,
+) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    await _prepare_autobook(app_container, bot_user.user.id, profile=False)
+    atlas_client.saved_passengers = [SavedPassenger(id=1, first_name="Анна", last_name="Иванова")]
+    await bot_user.send("/menu")
+    await bot_user.click(MenuCB(action="autobook").pack())
+    await bot_user.click(AtlasCB(action="setup").pack())
+    assert any("Выбери пассажира из списка" in text for text in _texts(bot_chat))
+
+    await bot_user.send("Иван")
+    assert any("Попробуй ещё раз" in text for text in _texts(bot_chat))
+    assert await app_container.db.passenger_profiles.get(bot_user.user.id) is None
+    await bot_user.send("Иван Петров")
+    profile = await app_container.db.passenger_profiles.get(bot_user.user.id)
+    assert profile is not None
+    assert profile.first_name == "Иван"
+    assert profile.last_name == "Петров"
 
 
 async def test_autobook_track_toggle_pending_setup(

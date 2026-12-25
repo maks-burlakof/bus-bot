@@ -5,6 +5,8 @@ from collections.abc import Callable
 
 from bus_bot.domain.plural import plural
 
+AUTOBOOK_HEADING = "<b>🤖 Автобронирование</b> · <i>бета</i>"
+
 
 def _wait_phrase(seconds: int) -> str:
     value = max(int(seconds), 1)
@@ -76,14 +78,6 @@ STATIC_MESSAGES: dict[str, tuple[str, ...]] = {
     ),
     "incorrect_int": (
         "Ой-ой, действие не выполнено. Ожидается целое число, а тут ерунда какая-то. Теперь все заново 😘",
-    ),
-    "start_anonymous_user_sticker": ("CAACAgIAAxkBAAEKhBhlKJGzxuHeyM1eNe9wA3fllWoWtgACmSwAAihOcUsUMJm4vQsXczAE",),
-    "start_new_user_sticker": ("CAACAgIAAxkBAAEG0ZJjmPVT7_NYus3XFkwVDIaW0hQ7gwACpgwAAl3b6EuwssAGdg1yFSwE",),
-    "start_old_user_sticker": (
-        "CAACAgIAAxkBAAEHyYRj779lyclNKRBYMp55szX19d7MDgACWxkAApITQEg3UQr5oSE8ny4E",
-        "CAACAgIAAxkBAAEKhBhlKJGzxuHeyM1eNe9wA3fllWoWtgACmSwAAihOcUsUMJm4vQsXczAE",
-        "CAACAgIAAxkBAAEKhBplKJIVfp-t0XQbydGCuaPv0_WYPQAC2ikAAjkq0UqNqe-RSpQoYjAE",
-        "CAACAgIAAxkBAAEKhBxlKJJBrYlKn5rYReZ8-Qb9wC7PHQACwi0AAh0RSEg-oZqXDIOnWjAE",
     ),
     "start_anonymous_user": ("Привет 👋! Ты наверное новенький, сначала надо зарегистрироваться.\n",),
     "start_new_user": (
@@ -286,7 +280,8 @@ STATIC_MESSAGES: dict[str, tuple[str, ...]] = {
     "autobook_phone_invalid": ("Не похоже на белорусский номер. Отправь номер в формате +375XXXXXXXXX.",),
     "autobook_code_invalid": ("Неверный код. Проверь цифры и попробуй ещё раз.",),
     "autobook_link_failed": ("Не удалось привязать аккаунт Atlasbus. Попробуй ещё раз позже.",),
-    "autobook_passenger_invalid": ("Напиши имя и фамилию через пробел — например: Иван Иванов.",),
+    "autobook_passenger_invalid": ("Напиши имя и фамилию через пробел — например: Иван Иванов. Попробуй ещё раз.",),
+    "autobook_passenger_pick_failed": ("Не удалось выбрать пассажира. Попробуй ещё раз.",),
     "autobook_track_enabled": ("🎉 Готово! Автобронирование включено для этого рейса.",),
     "autobook_track_disabled": ("🤖 Автобронирование выключено для этого рейса.",),
     "autobook_track_not_allowed": ("Автобронирование отключено администратором.",),
@@ -317,22 +312,20 @@ DYNAMIC_MESSAGES: dict[str, Callable[..., str]] = {
     "autobook_phone_request": lambda for_track: (
         "<b>Шаг 1 из 2 · Аккаунт Atlasbus</b> 🔗\n\n"
         "Билеты бронируются через твой аккаунт Atlasbus. Отправь номер телефона, "
-        "к которому он привязан, — например, +375291234567.\n\n"
+        "к которому он привязан, — например, +375291234567."
         + (
-            "Как только закончим настройку, сразу включу автобронирование для выбранного рейса.\n\n"
+            "\n\nКак только закончим настройку, сразу включу автобронирование для выбранного рейса."
             if for_track
             else ""
         )
-        + "Прервать можно кнопкой ниже или командой /cancel."
     ),
     "autobook_code_sent": lambda phone: (
         "<b>Шаг 1 из 2 · Аккаунт Atlasbus</b> 🔗\n\n"
         f"Номер: {phone}\n\n"
-        "Atlasbus требует пройти reCAPTCHA для SMS, поэтому код нужно запросить на сайте:\n\n"
+        "Запроси код на сайте Atlasbus:\n\n"
         "1. Нажми «Открыть Atlasbus».\n"
         f"2. Введи номер {phone} и нажми «Войти по SMS».\n"
-        "3. Получи код из SMS и отправь его сюда в бот. На сайте код вводить не нужно.\n\n"
-        "Прервать можно кнопкой ниже или командой /cancel."
+        "3. Получи код из SMS и отправь его сюда в бот. На сайте код вводить не нужно."
     ),
     "autobook_rate_limited": lambda seconds: (
         f"⏳ Слишком много попыток входа. Попробуйте ещё раз через {_wait_phrase(seconds)}."
@@ -340,20 +333,29 @@ DYNAMIC_MESSAGES: dict[str, Callable[..., str]] = {
     "autobook_linked": lambda phone: f"✅ Аккаунт Atlasbus привязан: {phone}",
     "autobook_passenger_request": lambda for_track: (
         "<b>Шаг 2 из 2 · Пассажир</b> 👤\n\n"
-        "Напиши имя и фамилию, как в билете, одной строкой — например: Иван Иванов.\n\n"
-        + ("После этого сразу включу автобронирование для выбранного рейса.\n\n" if for_track else "")
-        + "Прервать можно кнопкой ниже или командой /cancel."
+        "Напиши имя и фамилию пассажира, на чьё имя будет бронирование, — например: Иван Иванов."
+        + ("\n\nПосле этого сразу включу автобронирование для выбранного рейса." if for_track else "")
+    ),
+    "autobook_passenger_choose": lambda for_track: (
+        "<b>Шаг 2 из 2 · Пассажир</b> 👤\n\n"
+        "Выбери пассажира из списка ниже или напиши имя и фамилию сообщением — например: Иван Иванов."
+        + ("\n\nПосле этого сразу включу автобронирование для выбранного рейса." if for_track else "")
+    ),
+    "autobook_passengers_load_failed": lambda for_track: (
+        "Не получилось загрузить сохранённых пассажиров. "
+        "Напиши имя и фамилию пассажира, на чьё имя будет бронирование, — например: Иван Иванов."
+        + ("\n\nПосле этого сразу включу автобронирование для выбранного рейса." if for_track else "")
     ),
     "autobook_passenger_saved": lambda first, last: f"✅ Пассажир сохранён: {first} {last}",
     "autobook_track_limit": lambda limit: f"Достигнут лимит треков с автобронированием: {limit}.",
     "autobook_setup": lambda account_line, passenger_line: (
-        "<b>🤖 Автобронирование</b>\n\n"
+        f"{AUTOBOOK_HEADING}\n\n"
         "Бот сам купит билет, как только появятся места. Осталось настроить пару вещей:\n\n"
         f"{account_line}\n{passenger_line}\n\n"
         "Это займёт меньше минуты."
     ),
     "autobook_status": lambda phone, passenger, count, limit: (
-        "<b>🤖 Автобронирование</b>\n"
+        f"{AUTOBOOK_HEADING}\n"
         "✅ Всё готово!\n\n"
         f"Аккаунт Atlasbus: {phone}\n"
         f"Пассажир: {passenger}\n"
@@ -368,7 +370,7 @@ DYNAMIC_MESSAGES: dict[str, Callable[..., str]] = {
         "бот забронирует билет, как только появятся места."
     ),
     "autobook_card": lambda name, user_id, enabled, limit, max_limit: (
-        "<b>🤖 Автобронирование</b>\n\n"
+        f"{AUTOBOOK_HEADING}\n\n"
         f"Пользователь: {name} (<code>{user_id}</code>)\n"
         f"Доступ: {'✅ включён' if enabled else '⛔ выключен'}\n"
         f"Лимит треков с автобронированием: {limit} (макс. {max_limit})"
