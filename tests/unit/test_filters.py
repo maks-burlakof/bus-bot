@@ -16,13 +16,9 @@ NOW = datetime(2026, 12, 5, tzinfo=ZoneInfo("UTC"))
 class FakeBot:
     def __init__(self) -> None:
         self.messages: list[tuple[int, str]] = []
-        self.stickers: list[tuple[int, str]] = []
 
     async def send_message(self, chat_id: int, text: str, **kwargs: object) -> None:
         self.messages.append((chat_id, text))
-
-    async def send_sticker(self, chat_id: int, sticker: str) -> None:
-        self.stickers.append((chat_id, sticker))
 
 
 class FakeContainer:
@@ -79,9 +75,7 @@ async def test_allowed_user_filter() -> None:
     container = FakeContainer(active=False, admin_id=999)
     assert await AllowedUserFilter()(_message(), container) is False
     assert container.bot.messages
-    assert not container.bot.stickers
 
     container = FakeContainer(active=False, admin_id=999)
     assert await AllowedUserFilter(for_start=True)(_message(), container) is False
-    assert container.bot.stickers
     assert container.bot.messages

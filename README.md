@@ -50,7 +50,7 @@ database and Telegram are adapters behind ports.
 - ride search with prices and free seats;
 - reminders when a date appears in the schedule;
 - tracking of a specific departure and notification when seats appear;
-- auto-book: link an Atlasbus account with an SMS code requested on `atlasbus.by/login` (Atlasbus requires reCAPTCHA for code requests), set the default passenger and let the bot book a tracked departure with cash payment when seats appear;
+- auto-book: link an Atlasbus account with an SMS code requested on `atlasbus.by/login` (Atlasbus requires reCAPTCHA for code requests), pick a saved Atlasbus passenger or enter one manually, and let the bot book a tracked departure with cash payment when seats appear;
 - favourite routes and recent search history;
 - access requests: an unregistered user asks the admin for access, the admin approves,
   rejects or bans them with one tap;

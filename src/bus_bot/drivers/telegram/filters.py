@@ -47,10 +47,6 @@ class AllowedUserFilter(BaseFilter):
             return True
         catalog: MessageCatalog = container.catalog
         if self._for_start:
-            await container.bot.send_sticker(
-                event.chat.id,
-                catalog.get("start_anonymous_user_sticker"),
-            )
             await container.bot.send_message(
                 event.chat.id,
                 catalog.get("start_anonymous_user") + catalog.get("access_prompt"),

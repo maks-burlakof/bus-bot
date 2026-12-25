@@ -29,6 +29,7 @@ from bus_bot.drivers.telegram.formatters import (
     format_date_short,
     format_free_seats,
 )
+from bus_bot.ports.atlas import SavedPassenger
 
 MAIN_MENU_BUTTON = "🏠 Меню"
 AUTOBOOK_BUTTON = "🤖 Автобронирование"
@@ -484,18 +485,34 @@ def autobook_cancel_keyboard() -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
+def autobook_passengers_keyboard(passengers: list[SavedPassenger]) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    for passenger in passengers:
+        name = f"{passenger.first_name} {passenger.last_name}".strip()
+        builder.row(
+            InlineKeyboardButton(
+                text=f"👤 {name}"[:64],
+                callback_data=AtlasCB(
+                    action="pick_passenger",
+                    passenger_id=passenger.id,
+                ).pack(),
+            )
+        )
+    builder.row(
+        InlineKeyboardButton(
+            text="❌ Отмена",
+            callback_data=AtlasCB(action="cancel").pack(),
+        )
+    )
+    return builder.as_markup()
+
+
 def autobook_code_keyboard(login_url: str) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.row(
         InlineKeyboardButton(
             text="🌐 Открыть Atlasbus",
             url=login_url,
-        )
-    )
-    builder.row(
-        InlineKeyboardButton(
-            text="❓ Код не пришёл",
-            callback_data=AtlasCB(action="resend").pack(),
         )
     )
     builder.row(

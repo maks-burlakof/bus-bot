@@ -38,6 +38,7 @@ from bus_bot.use_cases.auto_book import (
     AutoBookTicketUseCase,
     CancelAutoBookOrderUseCase,
     GetAutoBookOverviewUseCase,
+    ListSavedPassengersUseCase,
     SetPassengerProfileUseCase,
     SetTrackAutoBookUseCase,
     describe_auto_book_error,
@@ -172,6 +173,12 @@ class Container:
         self.verify_atlas_code = VerifyAtlasCodeUseCase(db, clock, self.atlas_client, self._atlas_cipher)
         self.get_atlas_id_token = GetAtlasIdTokenUseCase(db, clock, self.atlas_client, self._atlas_cipher)
         self.autobook_overview = GetAutoBookOverviewUseCase(db)
+        self.list_saved_passengers = ListSavedPassengersUseCase(
+            db,
+            clock,
+            self.atlas_client,
+            self.get_atlas_id_token,
+        )
         self.set_passenger_profile = SetPassengerProfileUseCase(db, clock)
         self.set_track_auto_book = SetTrackAutoBookUseCase(db, clock)
         self.auto_book_ticket = AutoBookTicketUseCase(db, clock, self.atlas_client, self.get_atlas_id_token)

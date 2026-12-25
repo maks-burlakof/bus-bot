@@ -8,7 +8,7 @@ from aiogram import F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
-from aiogram.types import Message, ReplyKeyboardMarkup
+from aiogram.types import Message
 
 from bus_bot import __version__
 from bus_bot.domain.models import User, UserRole
@@ -39,26 +39,11 @@ from bus_bot.drivers.telegram.screen import (
 from bus_bot.drivers.telegram.states import FeedbackStates, RegisterStates
 from bus_bot.use_cases.access import AccessRequestResult
 from bus_bot.use_cases.invites import RegisterOutcome, RegisterResult
-from bus_bot.use_cases.users import StartResult
 
 if TYPE_CHECKING:
     from bus_bot.bootstrap import Container
 
 router = Router(name="start")
-
-
-async def _send_sticker(
-    message: Message,
-    container: Container,
-    key: str,
-    *,
-    reply_markup: ReplyKeyboardMarkup | None = None,
-) -> None:
-    await container.bot.send_sticker(
-        message.chat.id,
-        container.catalog.get(key),
-        reply_markup=reply_markup,
-    )
 
 
 async def send_registration_success(
@@ -71,14 +56,11 @@ async def send_registration_success(
         return
     is_admin = message.chat.id == container.settings.admin_chat_id or outcome.user.role is UserRole.ADMIN
     if outcome.created:
-        await _send_sticker(message, container, "start_new_user_sticker")
         await message.answer(
             container.catalog.get("start_new_user") % (profile.first_name or "друг"),
             parse_mode="Markdown",
             disable_notification=True,
         )
-    else:
-        await _send_sticker(message, container, "start_old_user_sticker")
     await message.answer(
         container.catalog.get("start_features"),
         parse_mode="Markdown",
@@ -170,20 +152,12 @@ async def start(message: Message, state: FSMContext, container: Container) -> No
     outcome = await container.start_user(profile)
     is_admin = message.chat.id == container.settings.admin_chat_id or outcome.user.role is UserRole.ADMIN
     if not is_admin and not outcome.user.is_active:
-        await _send_sticker(message, container, "start_anonymous_user_sticker")
         await message.answer(
             container.catalog.get("access_prompt"),
             reply_markup=access_reply_keyboard(),
             disable_notification=True,
         )
         return
-    sticker_key = "start_new_user_sticker" if outcome.result is StartResult.NEW else "start_old_user_sticker"
-    await _send_sticker(
-        message,
-        container,
-        sticker_key,
-        reply_markup=main_reply_keyboard(is_admin, outcome.user.auto_book_enabled),
-    )
     await send_main_menu(message, container)
 
 

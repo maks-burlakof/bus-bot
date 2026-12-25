@@ -27,7 +27,7 @@ from bus_bot.domain.models import (
     User,
 )
 from bus_bot.domain.phone import phone_digits
-from bus_bot.ports.atlas import AtlasClient, AtlasOrderRequest, AtlasPassengerRequest
+from bus_bot.ports.atlas import AtlasClient, AtlasOrderRequest, AtlasPassengerRequest, SavedPassenger
 from bus_bot.ports.clock import Clock
 from bus_bot.ports.database import Database
 from bus_bot.use_cases.atlas_auth import ExpireAtlasAccountUseCase, GetAtlasIdTokenUseCase
@@ -76,6 +76,28 @@ class GetAutoBookOverviewUseCase:
             profile=await self._db.passenger_profiles.get(user_id),
             active_tracks=await self._db.tracks.count_active_auto_book(user_id),
         )
+
+
+class ListSavedPassengersUseCase:
+    def __init__(
+        self,
+        db: Database,
+        clock: Clock,
+        client: AtlasClient,
+        get_id_token: GetAtlasIdTokenUseCase,
+    ) -> None:
+        self._db = db
+        self._clock = clock
+        self._client = client
+        self._get_id_token = get_id_token
+
+    async def __call__(self, user_id: int) -> list[SavedPassenger]:
+        try:
+            id_token = await self._get_id_token(user_id)
+            return await self._client.get_saved_passengers(id_token)
+        except AtlasSessionExpiredError:
+            await ExpireAtlasAccountUseCase(self._db, self._clock)(user_id)
+            raise
 
 
 class SetPassengerProfileUseCase:

@@ -23,6 +23,7 @@ from bus_bot.drivers.telegram.keyboards import (
     autobook_code_keyboard,
     autobook_done_keyboard,
     autobook_menu_keyboard,
+    autobook_passengers_keyboard,
     autobook_setup_keyboard,
     back_keyboard,
     track_keyboard,
@@ -37,6 +38,7 @@ from bus_bot.drivers.telegram.screen import (
     show_state_screen,
 )
 from bus_bot.drivers.telegram.states import AtlasAuthStates, PassengerProfileStates
+from bus_bot.ports.atlas import SavedPassenger
 from bus_bot.use_cases.auto_book import (
     AutoBookToggleOutcome,
     AutoBookToggleResult,
@@ -157,21 +159,54 @@ async def _show_passenger_input(
     container: Container,
     state: FSMContext,
     *,
+    user_id: int,
     pending_track_id: int | None = None,
     header: str | None = None,
 ) -> None:
-    text = container.catalog.dynamic("autobook_passenger_request")(pending_track_id is not None)
+    load_failed = False
+    saved_passengers: list[SavedPassenger] = []
+    try:
+        saved_passengers = [
+            passenger
+            for passenger in await container.list_saved_passengers(user_id)
+            if passenger.first_name.strip() and passenger.last_name.strip()
+        ]
+    except AtlasError:
+        logger.warning("atlas.saved_passengers_failed", user_id=user_id)
+        load_failed = True
+    if saved_passengers:
+        text = container.catalog.dynamic("autobook_passenger_choose")(pending_track_id is not None)
+        keyboard = autobook_passengers_keyboard(saved_passengers)
+    else:
+        text_key = "autobook_passengers_load_failed" if load_failed else "autobook_passenger_request"
+        text = container.catalog.dynamic(text_key)(pending_track_id is not None)
+        keyboard = autobook_cancel_keyboard()
     if header:
         text = header + "\n\n" + text
-    await screen.show(
-        text,
-        reply_markup=autobook_cancel_keyboard(),
-        parse_mode="HTML",
-    )
+    await screen.show(text, reply_markup=keyboard, parse_mode="HTML")
     await state.clear()
     await state.set_state(PassengerProfileStates.waiting_name)
     await state.update_data(pending_track_id=pending_track_id)
     await remember_screen(state, screen)
+
+
+async def _finish_passenger_profile(
+    screen: Screen,
+    container: Container,
+    state: FSMContext,
+    user_id: int,
+    profile: PassengerProfile,
+    pending_track_id: int | None,
+) -> None:
+    await state.clear()
+    if pending_track_id is not None:
+        await _enable_pending_track(screen, container, state, user_id, pending_track_id)
+        return
+    saved = container.catalog.dynamic("autobook_passenger_saved")(
+        escape(profile.first_name),
+        escape(profile.last_name),
+    )
+    await _show_done(screen, container, user_id, header=saved)
 
 
 def _atlas_login_url(container: Container) -> str:
@@ -251,7 +286,13 @@ async def _enable_pending_track(
         await _show_phone_input(screen, container, state, pending_track_id=track_id)
         return
     if outcome.result is AutoBookToggleResult.NEEDS_PROFILE:
-        await _show_passenger_input(screen, container, state, pending_track_id=track_id)
+        await _show_passenger_input(
+            screen,
+            container,
+            state,
+            user_id=user_id,
+            pending_track_id=track_id,
+        )
         return
     notice = _toggle_message(outcome, container)
     if outcome.result in {AutoBookToggleResult.ENABLED, AutoBookToggleResult.ALREADY_ENABLED}:
@@ -280,7 +321,7 @@ async def _after_auth_success(
         return
     overview = await container.autobook_overview(user_id)
     if overview is not None and overview.profile is None:
-        await _show_passenger_input(screen, container, state, header=header)
+        await _show_passenger_input(screen, container, state, user_id=user_id, header=header)
         return
     if overview is not None:
         text, keyboard = _autobook_screen(
@@ -327,7 +368,13 @@ async def handle_track_autobook(
         return
     if outcome.result is AutoBookToggleResult.NEEDS_PROFILE:
         await callback.answer()
-        await _show_passenger_input(screen, container, state, pending_track_id=track_id)
+        await _show_passenger_input(
+            screen,
+            container,
+            state,
+            user_id=user_id,
+            pending_track_id=track_id,
+        )
         return
     if outcome.result in {AutoBookToggleResult.ENABLED, AutoBookToggleResult.ALREADY_ENABLED}:
         await callback.answer(_toggle_message(outcome, container))
@@ -376,7 +423,52 @@ async def atlas_callback(
     if action == "passenger":
         await callback.answer()
         screen = screen_for(callback, container)
-        await _show_passenger_input(screen, container, state)
+        await _show_passenger_input(screen, container, state, user_id=callback.from_user.id)
+        return
+    if action == "pick_passenger":
+        if await state.get_state() != PassengerProfileStates.waiting_name.state:
+            await callback.answer(container.catalog.get("no_records"))
+            return
+        data = await state.get_data()
+        pending = data.get("pending_track_id")
+        try:
+            saved = await container.list_saved_passengers(callback.from_user.id)
+        except AtlasError:
+            logger.warning("atlas.saved_passengers_failed", user_id=callback.from_user.id)
+            await callback.answer(
+                container.catalog.get("autobook_passenger_pick_failed"),
+                show_alert=True,
+            )
+            return
+        passenger = next((item for item in saved if item.id == callback_data.passenger_id), None)
+        if passenger is None or not passenger.first_name.strip() or not passenger.last_name.strip():
+            await callback.answer(
+                container.catalog.get("autobook_passenger_pick_failed"),
+                show_alert=True,
+            )
+            return
+        try:
+            profile = await container.set_passenger_profile(
+                callback.from_user.id,
+                passenger.first_name,
+                passenger.last_name,
+            )
+        except InvalidInputError:
+            await callback.answer(
+                container.catalog.get("autobook_passenger_pick_failed"),
+                show_alert=True,
+            )
+            return
+        await callback.answer()
+        screen = screen_for(callback, container)
+        await _finish_passenger_profile(
+            screen,
+            container,
+            state,
+            callback.from_user.id,
+            profile,
+            int(pending) if pending is not None else None,
+        )
         return
     if action == "setup":
         overview = await container.autobook_overview(callback.from_user.id)
@@ -395,7 +487,7 @@ async def atlas_callback(
         if overview.profile is None:
             await callback.answer()
             screen = screen_for(callback, container)
-            await _show_passenger_input(screen, container, state)
+            await _show_passenger_input(screen, container, state, user_id=callback.from_user.id)
             return
         await callback.answer()
         await show_autobook(callback, container)
@@ -583,21 +675,14 @@ async def passenger_name_handler(message: Message, state: FSMContext, container:
             parse_mode=None,
         )
         return
-    await state.clear()
-    saved = container.catalog.dynamic("autobook_passenger_saved")(
-        escape(profile.first_name),
-        escape(profile.last_name),
+    await _finish_passenger_profile(
+        screen,
+        container,
+        state,
+        message.from_user.id,
+        profile,
+        int(pending) if pending is not None else None,
     )
-    if pending is not None:
-        await _enable_pending_track(
-            screen,
-            container,
-            state,
-            message.from_user.id,
-            int(pending),
-        )
-        return
-    await _show_done(screen, container, message.from_user.id, header=saved)
 
 
 @router.callback_query(AutoBookOrderCB.filter())
