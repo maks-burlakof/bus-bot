@@ -97,7 +97,7 @@ docker compose logs -f bot
 docker compose run --rm tests                 # pytest
 docker compose run --rm tests mypy src        # typecheck
 docker compose run --rm tests ruff check src tests
-docker compose run --rm bot bus-bot-migrate   # apply SQLite migrations manually
+docker compose run --rm bot bot-migrate       # apply SQLite migrations manually
 docker compose down
 ```
 
@@ -155,8 +155,8 @@ uv run python -m bus_bot                          # bot + scheduler
 uv run python -m bus_bot.workers.reminder -a track
 uv run python -m bus_bot.workers.reminder -a notify
 uv run python -m bus_bot.tools.migrate --database data/users.db
-uv run bus-bot-invite-codes --n 10
-uv run bus-bot-invite-codes --n 10 --prune
+uv run bot-invite-codes --n 10
+uv run bot-invite-codes --n 10 --prune
 uv run pytest --cov=bus_bot
 uv run mypy src
 uv run ruff check src tests
@@ -192,7 +192,7 @@ MongoDB needs no migration runner: collections and indexes are created on startu
 ### Invite codes and access flow
 
 Invite codes are three distinct Russian words joined by hyphens. Generate them with
-`bus-bot-invite-codes` (one per line, always to stdout) or from the admin panel:
+`bot-invite-codes` (one per line, always to stdout) or from the admin panel:
 
 - `--n` sets the number of codes (default `10`, allowed `1..100`);
 - `--prune` deletes every existing code, including used ones, and generates a fresh set.

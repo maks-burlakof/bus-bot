@@ -101,6 +101,9 @@ def test_main_keyboards() -> None:
     assert admin_buttons == [*expected_regular, "🛠 Админ"]
     assert len(regular.keyboard[0]) == 1
     assert len(admin.keyboard[0]) == 1
+    assert [button.text for button in regular.keyboard[-1]] == ["⚙️ Ещё"]
+    assert [button.text for button in admin.keyboard[-2]] == ["⚙️ Ещё"]
+    assert [button.text for button in admin.keyboard[-1]] == ["🛠 Админ"]
 
     expected_autobook = [
         MAIN_MENU_BUTTON,
@@ -118,6 +121,14 @@ def test_main_keyboards() -> None:
         *expected_autobook,
         "🛠 Админ",
     ]
+    assert [[button.text for button in row] for row in autobook_regular.keyboard][-1] == [
+        AUTOBOOK_BUTTON,
+        "⚙️ Ещё",
+    ]
+    assert [[button.text for button in row] for row in autobook_admin.keyboard][-2:] == [
+        [AUTOBOOK_BUTTON, "⚙️ Ещё"],
+        ["🛠 Админ"],
+    ]
 
     inline_regular = [button.text for row in main_menu_keyboard(False).inline_keyboard for button in row]
     inline_admin = [button.text for row in main_menu_keyboard(True).inline_keyboard for button in row]
@@ -131,6 +142,22 @@ def test_main_keyboards() -> None:
     ]
     assert inline_autobook == expected_autobook[1:]
     assert inline_autobook_admin == [*expected_autobook[1:], "🛠 Админ"]
+
+    inline_regular_rows = [[button.text for button in row] for row in main_menu_keyboard(False).inline_keyboard]
+    inline_admin_rows = [[button.text for button in row] for row in main_menu_keyboard(True).inline_keyboard]
+    inline_autobook_rows = [
+        [button.text for button in row] for row in main_menu_keyboard(False, auto_book_enabled=True).inline_keyboard
+    ]
+    inline_autobook_admin_rows = [
+        [button.text for button in row] for row in main_menu_keyboard(True, auto_book_enabled=True).inline_keyboard
+    ]
+    assert inline_regular_rows[-1] == ["⚙️ Ещё"]
+    assert inline_admin_rows[-2:] == [["⚙️ Ещё"], ["🛠 Админ"]]
+    assert inline_autobook_rows[-1] == [AUTOBOOK_BUTTON, "⚙️ Ещё"]
+    assert inline_autobook_admin_rows[-2:] == [
+        [AUTOBOOK_BUTTON, "⚙️ Ещё"],
+        ["🛠 Админ"],
+    ]
 
 
 def test_calendar_keyboards() -> None:
