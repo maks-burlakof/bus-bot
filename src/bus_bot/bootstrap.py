@@ -26,7 +26,6 @@ from bus_bot.ports.security import TokenCipher
 from bus_bot.use_cases.access import RequestAccessUseCase, ResolveAccessRequestUseCase
 from bus_bot.use_cases.announcements import SendAnnouncementUseCase
 from bus_bot.use_cases.atlas_auth import (
-    ExpireAtlasAccountUseCase,
     GetAtlasIdTokenUseCase,
     RequestAtlasCodeUseCase,
     VerifyAtlasCodeUseCase,
@@ -34,6 +33,7 @@ from bus_bot.use_cases.atlas_auth import (
 from bus_bot.use_cases.auto_book import (
     AutoBookTicketUseCase,
     CancelAutoBookOrderUseCase,
+    GetAutoBookOverviewUseCase,
     SetPassengerProfileUseCase,
     SetTrackAutoBookUseCase,
     describe_auto_book_error,
@@ -167,7 +167,7 @@ class Container:
         self.request_atlas_code = RequestAtlasCodeUseCase(self.atlas_client)
         self.verify_atlas_code = VerifyAtlasCodeUseCase(db, clock, self.atlas_client, self._atlas_cipher)
         self.get_atlas_id_token = GetAtlasIdTokenUseCase(db, clock, self.atlas_client, self._atlas_cipher)
-        self.expire_atlas_account = ExpireAtlasAccountUseCase(db, clock)
+        self.autobook_overview = GetAutoBookOverviewUseCase(db)
         self.set_passenger_profile = SetPassengerProfileUseCase(db, clock)
         self.set_track_auto_book = SetTrackAutoBookUseCase(db, clock)
         self.auto_book_ticket = AutoBookTicketUseCase(db, clock, self.atlas_client, self.get_atlas_id_token)

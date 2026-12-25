@@ -32,7 +32,7 @@ src/bus_bot/
   domain/          entities, value objects, errors, constants
   use_cases/       business rules, no framework imports
   ports/           repository, provider and notifier interfaces
-  adapters/        SQLite, MongoDB, route.by HTTP client, aiogram notifier
+  adapters/        SQLite, MongoDB, route.by HTTP client, Atlasbus client, aiogram notifier
   drivers/         aiogram routers, keyboards, scheduler
   config/          pydantic-settings, structlog JSON logging
   workers/         one-shot reminder CLI

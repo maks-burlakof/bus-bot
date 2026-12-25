@@ -196,6 +196,20 @@ async def _send_logs(chat_id: int, container: Container, clear: bool) -> None:
         await container.update_system_state(SystemStateKey.LOGS_CLEAR_TIME, container.clock.now())
 
 
+async def _notify_autobook_disabled(
+    container: Container,
+    user: User,
+    disabled_track_ids: tuple[int, ...],
+) -> None:
+    if not disabled_track_ids:
+        return
+    with contextlib.suppress(Exception):
+        await container.bot.send_message(
+            user.chat_id,
+            container.catalog.get("autobook_admin_tracks_disabled"),
+        )
+
+
 async def _ban_start(target: Message | CallbackQuery, container: Container, state: FSMContext) -> None:
     chat_id = (
         target.chat.id
@@ -540,12 +554,7 @@ async def autobook_callback(
         )
         if updated is not None:
             user = updated.user
-            if updated.disabled_track_ids:
-                with contextlib.suppress(Exception):
-                    await container.bot.send_message(
-                        user.chat_id,
-                        container.catalog.get("autobook_admin_tracks_disabled"),
-                    )
+            await _notify_autobook_disabled(container, user, updated.disabled_track_ids)
     elif action == "limit":
         new_limit = min(
             MAX_AUTO_BOOK_TRACK_LIMIT,
@@ -559,12 +568,7 @@ async def autobook_callback(
             )
             if updated is not None:
                 user = updated.user
-                if updated.disabled_track_ids:
-                    with contextlib.suppress(Exception):
-                        await container.bot.send_message(
-                            user.chat_id,
-                            container.catalog.get("autobook_admin_tracks_disabled"),
-                        )
+                await _notify_autobook_disabled(container, user, updated.disabled_track_ids)
     else:
         await callback.answer()
         return

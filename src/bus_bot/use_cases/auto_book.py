@@ -7,7 +7,6 @@ import structlog
 
 from bus_bot.domain.cities import find_city
 from bus_bot.domain.errors import (
-    AtlasError,
     AtlasNotLinkedError,
     AtlasRateLimitError,
     AtlasSeatTakenError,
@@ -18,6 +17,7 @@ from bus_bot.domain.errors import (
     InvalidInputError,
 )
 from bus_bot.domain.models import (
+    AtlasAccount,
     AtlasAccountStatus,
     AutoBookOrder,
     AutoBookOrderStatus,
@@ -30,7 +30,7 @@ from bus_bot.domain.phone import phone_digits
 from bus_bot.ports.atlas import AtlasClient, AtlasOrderRequest, AtlasPassengerRequest
 from bus_bot.ports.clock import Clock
 from bus_bot.ports.database import Database
-from bus_bot.use_cases.atlas_auth import GetAtlasIdTokenUseCase
+from bus_bot.use_cases.atlas_auth import ExpireAtlasAccountUseCase, GetAtlasIdTokenUseCase
 
 logger = structlog.get_logger(__name__)
 
@@ -41,6 +41,8 @@ class AutoBookToggleResult(StrEnum):
     NOT_FOUND = "not_found"
     NOT_ALLOWED = "not_allowed"
     LIMIT_EXCEEDED = "limit_exceeded"
+    NEEDS_ACCOUNT = "needs_account"
+    NEEDS_PROFILE = "needs_profile"
     ALREADY_ENABLED = "already_enabled"
     ALREADY_DISABLED = "already_disabled"
 
@@ -50,6 +52,30 @@ class AutoBookToggleOutcome:
     result: AutoBookToggleResult
     track: TrackedRide | None = None
     limit: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AutoBookOverview:
+    user: User
+    account: AtlasAccount | None
+    profile: PassengerProfile | None
+    active_tracks: int
+
+
+class GetAutoBookOverviewUseCase:
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    async def __call__(self, user_id: int) -> AutoBookOverview | None:
+        user = await self._db.users.get(user_id)
+        if user is None:
+            return None
+        return AutoBookOverview(
+            user=user,
+            account=await self._db.atlas_accounts.get(user_id),
+            profile=await self._db.passenger_profiles.get(user_id),
+            active_tracks=await self._db.tracks.count_active_auto_book(user_id),
+        )
 
 
 class SetPassengerProfileUseCase:
@@ -99,6 +125,12 @@ class SetTrackAutoBookUseCase:
                 track,
                 user.auto_book_track_limit,
             )
+        account = await self._db.atlas_accounts.get(user_id)
+        if account is None or account.status is not AtlasAccountStatus.ACTIVE:
+            return AutoBookToggleOutcome(AutoBookToggleResult.NEEDS_ACCOUNT, track)
+        profile = await self._db.passenger_profiles.get(user_id)
+        if profile is None:
+            return AutoBookToggleOutcome(AutoBookToggleResult.NEEDS_PROFILE, track)
         updated = await self._db.tracks.set_auto_book(track_id, user_id, True, now)
         return AutoBookToggleOutcome(AutoBookToggleResult.ENABLED, updated or track)
 
@@ -171,13 +203,6 @@ class AutoBookTicketUseCase:
                 passenger_id = 0
                 first_name = profile.first_name.capitalize()
                 last_name = profile.last_name.capitalize()
-                logger.info(
-                    "autobook.passenger_created",
-                    user_id=user.user_id,
-                    track_id=track.id,
-                    first_name=first_name,
-                    last_name=last_name,
-                )
             seat_codes: tuple[str, ...] = ()
             if info.seating_required:
                 if not info.seats:
@@ -229,6 +254,14 @@ class AutoBookTicketUseCase:
                 error=None,
                 now=now,
             )
+            if passenger_created:
+                logger.info(
+                    "autobook.passenger_created",
+                    user_id=user.user_id,
+                    track_id=track.id,
+                    first_name=first_name,
+                    last_name=last_name,
+                )
             logger.info(
                 "autobook.booked",
                 user_id=user.user_id,
@@ -239,11 +272,7 @@ class AutoBookTicketUseCase:
             )
             return order
         except AtlasSessionExpiredError:
-            await self._db.atlas_accounts.set_status(
-                user.user_id,
-                AtlasAccountStatus.EXPIRED,
-                self._clock.now(),
-            )
+            await ExpireAtlasAccountUseCase(self._db, self._clock)(user.user_id)
             raise
 
 
@@ -282,11 +311,7 @@ class CancelAutoBookOrderUseCase:
             id_token = await self._get_id_token(user_id)
             await self._client.cancel_order(id_token, order.atlas_order_id)
         except AtlasSessionExpiredError:
-            await self._db.atlas_accounts.set_status(
-                user_id,
-                AtlasAccountStatus.EXPIRED,
-                self._clock.now(),
-            )
+            await ExpireAtlasAccountUseCase(self._db, self._clock)(user_id)
             raise
         updated = await self._db.auto_book_orders.update_status(
             order.id,
@@ -309,7 +334,5 @@ def describe_auto_book_error(error: Exception) -> str:
     if isinstance(error, AtlasSeatTakenError):
         return "Место уже заняли — билет не забронирован."
     if isinstance(error, DomainError) and str(error):
-        return str(error)
-    if isinstance(error, AtlasError) and str(error):
         return str(error)
     return "Не удалось автоматически забронировать билет."
