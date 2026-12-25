@@ -166,6 +166,7 @@ async def start(message: Message, state: FSMContext, container: Container) -> No
         disable_notification=True,
     )
     await send_main_menu(message, container, edit=False)
+    await container.widgets.send(message.chat.id)
 
 
 @router.message(Command("menu"), AllowedUserFilter())

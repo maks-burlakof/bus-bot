@@ -45,6 +45,7 @@ from bus_bot.drivers.telegram.routers import (
     cities,
     confirm,
     fallback,
+    game,
     menu,
     notify,
     search,
@@ -65,7 +66,7 @@ def bot_blueprint() -> Blueprint:
 
 @pytest.fixture
 def bot_dispatcher() -> Dispatcher:
-    for module in (access, admin, calendar, cities, confirm, fallback, menu, notify, search, start, track):
+    for module in (access, admin, calendar, cities, confirm, fallback, game, menu, notify, search, start, track):
         detach_router(module.router)
     dispatcher = Dispatcher(storage=MemoryStorage())
     dispatcher.update.outer_middleware(ContextMiddleware())

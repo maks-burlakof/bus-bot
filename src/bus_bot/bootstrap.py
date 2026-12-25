@@ -14,8 +14,10 @@ from bus_bot.adapters.db.factory import build_database
 from bus_bot.adapters.db.migrations import MigrationReport, run_migrations
 from bus_bot.adapters.providers.routeby import RouteByRideProvider
 from bus_bot.adapters.telegram.notifier import AiogramNotifier
+from bus_bot.adapters.telegram.widgets import BusBetWidget
 from bus_bot.config.settings import Settings
 from bus_bot.domain.models import SystemStateKey
+from bus_bot.drivers.telegram.commands import default_commands
 from bus_bot.drivers.telegram.middleware import BannedUserMiddleware, ContextMiddleware
 from bus_bot.drivers.telegram.texts import MessageCatalog
 from bus_bot.ports.database import Database
@@ -91,6 +93,7 @@ class Container:
         self.catalog = catalog
         self.bot = bot
         self.dispatcher = dispatcher
+        self.widgets = BusBetWidget(bot)
         self.shutdown_event = asyncio.Event()
 
         self.start_user = StartUserUseCase(
@@ -161,6 +164,8 @@ class Container:
             )
         await self.db.connect()
         await self.initialize_system()
+        with contextlib.suppress(TelegramAPIError):
+            await self.bot.set_my_commands(default_commands())
         with contextlib.suppress(TelegramAPIError):
             await self.bot.delete_my_commands(
                 scope=BotCommandScopeChat(chat_id=self.settings.admin_chat_id),
