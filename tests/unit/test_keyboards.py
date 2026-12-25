@@ -26,6 +26,7 @@ from bus_bot.drivers.telegram.keyboards import (
     ACCESS_CODE_BUTTON,
     ACCESS_FEEDBACK_BUTTON,
     ACCESS_REQUEST_BUTTON,
+    AUTOBOOK_BUTTON,
     CANCEL_BUTTON,
     MAIN_MENU_BUTTON,
     access_reply_keyboard,
@@ -100,10 +101,36 @@ def test_main_keyboards() -> None:
     assert admin_buttons == [*expected_regular, "🛠 Админ"]
     assert len(regular.keyboard[0]) == 1
     assert len(admin.keyboard[0]) == 1
+
+    expected_autobook = [
+        MAIN_MENU_BUTTON,
+        "🚌 Мои маршрутки",
+        "🔔 Напоминания",
+        "🔎 Найти рейс",
+        "⭐ Избранное",
+        AUTOBOOK_BUTTON,
+        "⚙️ Ещё",
+    ]
+    autobook_regular = main_reply_keyboard(False, auto_book_enabled=True)
+    autobook_admin = main_reply_keyboard(True, auto_book_enabled=True)
+    assert [button.text for row in autobook_regular.keyboard for button in row] == expected_autobook
+    assert [button.text for row in autobook_admin.keyboard for button in row] == [
+        *expected_autobook,
+        "🛠 Админ",
+    ]
+
     inline_regular = [button.text for row in main_menu_keyboard(False).inline_keyboard for button in row]
     inline_admin = [button.text for row in main_menu_keyboard(True).inline_keyboard for button in row]
     assert inline_regular == expected_regular[1:]
     assert inline_admin == [*expected_regular[1:], "🛠 Админ"]
+    inline_autobook = [
+        button.text for row in main_menu_keyboard(False, auto_book_enabled=True).inline_keyboard for button in row
+    ]
+    inline_autobook_admin = [
+        button.text for row in main_menu_keyboard(True, auto_book_enabled=True).inline_keyboard for button in row
+    ]
+    assert inline_autobook == expected_autobook[1:]
+    assert inline_autobook_admin == [*expected_autobook[1:], "🛠 Админ"]
 
 
 def test_calendar_keyboards() -> None:
@@ -163,8 +190,9 @@ def test_access_keyboards() -> None:
 
 
 def test_admin_keyboards() -> None:
-    assert more_keyboard(False).inline_keyboard
-    assert more_keyboard(True).inline_keyboard
+    more = more_keyboard()
+    more_buttons = [button.text for row in more.inline_keyboard for button in row]
+    assert more_buttons == ["📂 О проекте", "❓ FAQ", "📡 Обратная связь", "← Назад"]
     assert admin_keyboard().inline_keyboard
     assert system_keyboard().inline_keyboard
     assert confirm_keyboard("feedback", "Yes", "No").inline_keyboard

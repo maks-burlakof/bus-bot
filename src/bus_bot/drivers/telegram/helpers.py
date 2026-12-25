@@ -91,6 +91,10 @@ async def safe_edit_callback(
         )
 
 
+def _is_admin(container: Container, chat_id: int, user: User | None) -> bool:
+    return chat_id == container.settings.admin_chat_id or (user is not None and user.role is UserRole.ADMIN)
+
+
 async def send_main_menu_to_chat(
     chat_id: int,
     user_id: int,
@@ -99,16 +103,17 @@ async def send_main_menu_to_chat(
     is_admin: bool | None = None,
 ) -> None:
     overview = await container.user_overview(user_id)
+    user = await container.get_user(user_id)
     text = (
         container.catalog.get("menu_header")
         + "\n\n"
         + container.catalog.get("menu_stats") % (overview.notify_dates, overview.tracked_rides, overview.favorites)
     )
-    admin_flag = chat_id == container.settings.admin_chat_id if is_admin is None else is_admin
+    admin_flag = _is_admin(container, chat_id, user) if is_admin is None else is_admin
     await container.bot.send_message(
         chat_id,
         text,
-        reply_markup=main_menu_keyboard(admin_flag),
+        reply_markup=main_menu_keyboard(admin_flag, bool(user and user.auto_book_enabled)),
         parse_mode="Markdown",
     )
 
@@ -124,13 +129,17 @@ async def send_main_menu(
     if isinstance(target, CallbackQuery):
         if edit:
             overview = await container.user_overview(user_id)
+            user = await container.get_user(user_id)
             text = (
                 container.catalog.get("menu_header")
                 + "\n\n"
                 + container.catalog.get("menu_stats")
                 % (overview.notify_dates, overview.tracked_rides, overview.favorites)
             )
-            keyboard = main_menu_keyboard(chat_id == container.settings.admin_chat_id)
+            keyboard = main_menu_keyboard(
+                _is_admin(container, chat_id, user),
+                bool(user and user.auto_book_enabled),
+            )
             await safe_edit_callback(target, text, keyboard)
         else:
             await send_main_menu_to_chat(chat_id, user_id, container)
@@ -143,9 +152,9 @@ def user_reply_markup(
     chat_id: int,
     container: Container,
 ) -> ReplyKeyboardMarkup:
-    is_admin = chat_id == container.settings.admin_chat_id or (user is not None and user.role is UserRole.ADMIN)
+    is_admin = _is_admin(container, chat_id, user)
     if is_admin or (user is not None and user.is_active):
-        return main_reply_keyboard(is_admin)
+        return main_reply_keyboard(is_admin, bool(user and user.auto_book_enabled))
     return access_reply_keyboard()
 
 
@@ -170,7 +179,8 @@ async def send_approved_welcome(
     *,
     first_name: str | None = None,
 ) -> None:
-    is_admin = chat_id == container.settings.admin_chat_id
+    user = await container.get_user(user_id)
+    is_admin = _is_admin(container, chat_id, user)
     with contextlib.suppress(TelegramAPIError):
         await container.bot.send_sticker(chat_id, container.catalog.get("start_new_user_sticker"))
     text = container.catalog.get("start_features")
@@ -180,7 +190,7 @@ async def send_approved_welcome(
         chat_id,
         text,
         parse_mode="Markdown",
-        reply_markup=main_reply_keyboard(is_admin),
+        reply_markup=main_reply_keyboard(is_admin, bool(user and user.auto_book_enabled)),
         disable_notification=True,
     )
     await send_main_menu_to_chat(chat_id, user_id, container)

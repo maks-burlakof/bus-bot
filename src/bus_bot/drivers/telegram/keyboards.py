@@ -31,6 +31,7 @@ from bus_bot.drivers.telegram.formatters import (
 )
 
 MAIN_MENU_BUTTON = "🏠 Меню"
+AUTOBOOK_BUTTON = "🤖 Автобронирование"
 ACCESS_REQUEST_BUTTON = "🙋 Я кореш, запросить доступ"
 ACCESS_CODE_BUTTON = "🔑 Ввести пригласительный код"
 ACCESS_FEEDBACK_BUTTON = "✍️ Написать админу"
@@ -71,32 +72,41 @@ def access_request_keyboard(request_id: int) -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
-def main_reply_keyboard(is_admin: bool) -> ReplyKeyboardMarkup:
+def main_reply_keyboard(is_admin: bool, auto_book_enabled: bool = False) -> ReplyKeyboardMarkup:
     builder = ReplyKeyboardBuilder()
     builder.button(text=MAIN_MENU_BUTTON)
     builder.button(text="🚌 Мои маршрутки")
     builder.button(text="🔔 Напоминания")
     builder.button(text="🔎 Найти рейс")
     builder.button(text="⭐ Избранное")
+    if auto_book_enabled:
+        builder.button(text=AUTOBOOK_BUTTON)
     builder.button(text="⚙️ Ещё")
     if is_admin:
         builder.button(text="🛠 Админ")
+    if auto_book_enabled and is_admin:
+        builder.adjust(1, 2, 2, 2, 1)
+    elif auto_book_enabled:
+        builder.adjust(1, 2, 2, 2)
+    elif is_admin:
         builder.adjust(1, 2, 2, 1, 1)
     else:
         builder.adjust(1, 2, 2, 1)
     return builder.as_markup(resize_keyboard=True)
 
 
-def main_menu_keyboard(is_admin: bool) -> InlineKeyboardMarkup:
+def main_menu_keyboard(is_admin: bool, auto_book_enabled: bool = False) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(text="🚌 Мои маршрутки", callback_data=MenuCB(action="track"))
     builder.button(text="🔔 Напоминания", callback_data=MenuCB(action="notify"))
     builder.button(text="🔎 Найти рейс", callback_data=MenuCB(action="search"))
     builder.button(text="⭐ Избранное", callback_data=MenuCB(action="favorites"))
+    if auto_book_enabled:
+        builder.button(text=AUTOBOOK_BUTTON, callback_data=MenuCB(action="autobook"))
     builder.button(text="⚙️ Ещё", callback_data=MenuCB(action="more"))
     if is_admin:
         builder.button(text="🛠 Админ", callback_data=MenuCB(action="admin"))
-    builder.adjust(2, 2, 1, 1)
+    builder.adjust(2, 2, 1, 1, 1)
     return builder.as_markup()
 
 
@@ -389,22 +399,19 @@ def favorites_keyboard(favorites: list[FavoriteRoute]) -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
-def more_keyboard(is_admin: bool) -> InlineKeyboardMarkup:
+def more_keyboard() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(text="📂 О проекте", callback_data=MenuCB(action="description"))
     builder.button(text="❓ FAQ", callback_data=MenuCB(action="faq"))
     builder.button(text="📡 Обратная связь", callback_data=MenuCB(action="feedback"))
-    builder.button(text="🤖 Автобронирование", callback_data=MenuCB(action="autobook"))
-    if is_admin:
-        builder.button(text="🛠 Админ", callback_data=MenuCB(action="admin"))
     builder.button(text="← Назад", callback_data=MenuCB(action="menu"))
-    builder.adjust(2, 2, 2, 1)
+    builder.adjust(2, 1, 1)
     return builder.as_markup()
 
 
 def more_back_keyboard() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    builder.button(text="← Назад", callback_data=MenuCB(action="more"))
+    builder.button(text="← Назад", callback_data=MenuCB(action="menu"))
     return builder.as_markup()
 
 
@@ -425,7 +432,7 @@ def autobook_setup_keyboard(*, linked: bool, passenger_set: bool, expired: bool 
     builder.row(
         InlineKeyboardButton(
             text="← Назад",
-            callback_data=MenuCB(action="more").pack(),
+            callback_data=MenuCB(action="menu").pack(),
         )
     )
     return builder.as_markup()
@@ -448,7 +455,7 @@ def autobook_menu_keyboard(*, linked: bool, passenger_set: bool) -> InlineKeyboa
     builder.row(
         InlineKeyboardButton(
             text="← Назад",
-            callback_data=MenuCB(action="more").pack(),
+            callback_data=MenuCB(action="menu").pack(),
         )
     )
     return builder.as_markup()

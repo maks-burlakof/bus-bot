@@ -51,7 +51,7 @@ async def send_registration_success(
     profile = profile_from_message(message)
     if profile is None or outcome.user is None:
         return
-    is_admin = message.chat.id == container.settings.admin_chat_id
+    is_admin = message.chat.id == container.settings.admin_chat_id or outcome.user.role is UserRole.ADMIN
     if outcome.created:
         await _send_sticker(message, container, "start_new_user_sticker")
         await message.answer(
@@ -64,7 +64,7 @@ async def send_registration_success(
     await message.answer(
         container.catalog.get("start_features"),
         parse_mode="Markdown",
-        reply_markup=main_reply_keyboard(is_admin),
+        reply_markup=main_reply_keyboard(is_admin, outcome.user.auto_book_enabled),
         disable_notification=True,
     )
     await send_main_menu(message, container, edit=False)
@@ -141,7 +141,7 @@ async def start(message: Message, state: FSMContext, container: Container) -> No
         return
     await state.clear()
     outcome = await container.start_user(profile)
-    is_admin = message.chat.id == container.settings.admin_chat_id
+    is_admin = message.chat.id == container.settings.admin_chat_id or outcome.user.role is UserRole.ADMIN
     if not is_admin and not outcome.user.is_active:
         await _send_sticker(message, container, "start_anonymous_user_sticker")
         await message.answer(
@@ -162,7 +162,7 @@ async def start(message: Message, state: FSMContext, container: Container) -> No
     await message.answer(
         container.catalog.get("start_features"),
         parse_mode="Markdown",
-        reply_markup=main_reply_keyboard(is_admin),
+        reply_markup=main_reply_keyboard(is_admin, outcome.user.auto_book_enabled),
         disable_notification=True,
     )
     await send_main_menu(message, container, edit=False)
@@ -171,10 +171,11 @@ async def start(message: Message, state: FSMContext, container: Container) -> No
 @router.message(Command("menu"), AllowedUserFilter())
 async def menu_command(message: Message, state: FSMContext, container: Container) -> None:
     await state.clear()
-    is_admin = message.chat.id == container.settings.admin_chat_id
+    user = await container.get_user(message.from_user.id) if message.from_user else None
+    is_admin = message.chat.id == container.settings.admin_chat_id or (user is not None and user.role is UserRole.ADMIN)
     await message.answer(
         container.catalog.get("menu_restored"),
-        reply_markup=main_reply_keyboard(is_admin),
+        reply_markup=main_reply_keyboard(is_admin, bool(user and user.auto_book_enabled)),
         disable_notification=True,
     )
     await send_main_menu(message, container, edit=False)
