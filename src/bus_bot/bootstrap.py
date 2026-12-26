@@ -17,7 +17,7 @@ from bus_bot.adapters.providers.routeby import RouteByRideProvider
 from bus_bot.adapters.security import FernetTokenCipher
 from bus_bot.adapters.telegram.notifier import AiogramNotifier
 from bus_bot.config.settings import Settings
-from bus_bot.domain.models import Ride, SystemStateKey, TrackedRide, User
+from bus_bot.domain.models import AutoBookOrder, Ride, SystemStateKey, TrackedRide, User
 from bus_bot.drivers.telegram.middleware import (
     BannedUserMiddleware,
     ContextMiddleware,
@@ -266,7 +266,7 @@ class Container:
                 )
                 if auto_book:
                     try:
-                        order = await self.auto_book_ticket(
+                        await self._auto_book_with_progress(
                             notification.track,
                             notification.user,
                             notification.ride,
@@ -278,11 +278,6 @@ class Container:
                             track_id=notification.track.id,
                             error=type(error).__name__,
                         )
-                        await self.notifier.send_auto_book_failure(
-                            notification.user,
-                            notification.track,
-                            describe_auto_book_error(error),
-                        )
                         failed += 1
                         if delivery.ok:
                             await self.mark_track_found(
@@ -292,8 +287,6 @@ class Container:
                             )
                             sent += 1
                         continue
-                    order_url = f"{self.settings.atlas_base_url.rstrip('/')}/order/{order.atlas_order_id}"
-                    await self.notifier.send_auto_book_success(notification.user, order, order_url)
                     await self.mark_track_booked(notification.track.id)
                     booked += 1
                     continue
@@ -341,7 +334,7 @@ class Container:
             auto_book=True,
         )
         try:
-            order = await self.auto_book_ticket(track, user, ride)
+            order = await self._auto_book_with_progress(track, user, ride)
         except Exception as error:
             message = describe_auto_book_error(error)
             logger.warning(
@@ -350,12 +343,9 @@ class Container:
                 track_id=track.id,
                 error=type(error).__name__,
             )
-            await self.notifier.send_auto_book_failure(user, track, message)
             if delivery.ok:
                 await self.mark_track_found(track.id, ride.free_seats, ride.price)
             return AutoBookTestResult(ok=False, error=message)
-        order_url = f"{self.settings.atlas_base_url.rstrip('/')}/order/{order.atlas_order_id}"
-        await self.notifier.send_auto_book_success(user, order, order_url)
         await self.mark_track_booked(track.id)
         logger.info(
             "autobook.test_booked",
@@ -364,6 +354,91 @@ class Container:
             order_id=order.atlas_order_id,
         )
         return AutoBookTestResult(ok=True, order=order)
+
+    async def _auto_book_with_progress(
+        self,
+        track: TrackedRide,
+        user: User,
+        ride: Ride,
+    ) -> AutoBookOrder:
+        message_id: int | None = None
+        try:
+            progress = await self.notifier.send_auto_book_progress(user, track, 0)
+        except Exception as error:
+            logger.warning(
+                "autobook.progress_failed",
+                user_id=user.user_id,
+                track_id=track.id,
+                error=type(error).__name__,
+            )
+        else:
+            if progress.ok:
+                message_id = progress.message_id
+        progress_task: asyncio.Task[None] | None = None
+        if message_id is not None:
+            progress_task = asyncio.create_task(self._auto_book_progress_loop(user, track, message_id))
+        try:
+            try:
+                order = await self.auto_book_ticket(track, user, ride)
+            except Exception as error:
+                await self._stop_progress(progress_task)
+                progress_task = None
+                await self.notifier.send_auto_book_failure(
+                    user,
+                    track,
+                    describe_auto_book_error(error),
+                    message_id=message_id,
+                )
+                raise
+            await self._stop_progress(progress_task)
+            progress_task = None
+            order_url = f"{self.settings.atlas_base_url.rstrip('/')}/order/{order.atlas_order_id}"
+            await self.notifier.send_auto_book_success(
+                user,
+                order,
+                order_url,
+                message_id=message_id,
+            )
+            return order
+        finally:
+            if progress_task is not None:
+                await self._stop_progress(progress_task)
+
+    async def _auto_book_progress_loop(
+        self,
+        user: User,
+        track: TrackedRide,
+        message_id: int,
+    ) -> None:
+        started = perf_counter()
+        interval = max(self.settings.autobook_progress_interval_seconds, 0.05)
+        while True:
+            await asyncio.sleep(interval)
+            try:
+                result = await self.notifier.update_auto_book_progress(
+                    user,
+                    message_id,
+                    track,
+                    int(perf_counter() - started),
+                )
+            except Exception as error:
+                logger.warning(
+                    "autobook.progress_failed",
+                    user_id=user.user_id,
+                    track_id=track.id,
+                    error=type(error).__name__,
+                )
+                return
+            if not result.ok:
+                return
+
+    @staticmethod
+    async def _stop_progress(task: asyncio.Task[None] | None) -> None:
+        if task is None:
+            return
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
 
     async def run_notify_job(self) -> None:
         started = perf_counter()

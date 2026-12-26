@@ -2,11 +2,12 @@ from datetime import date
 from typing import Any
 
 from aiogram import Bot
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 
 from bus_bot.domain.models import AutoBookOrder, TrackedRide, User
 from bus_bot.drivers.telegram.formatters import (
     format_auto_book_failure,
+    format_auto_book_progress,
     format_auto_book_success,
     format_notify_notification,
     format_track_notification,
@@ -36,7 +37,7 @@ class AiogramNotifier:
 
     async def _send(self, chat_id: int, text: str, **kwargs: Any) -> DeliveryResult:
         try:
-            await self._bot.send_message(chat_id, text, **kwargs)
+            message = await self._bot.send_message(chat_id, text, **kwargs)
         except TelegramAPIError as error:
             self._logger.warning(
                 "notification.failed",
@@ -44,7 +45,55 @@ class AiogramNotifier:
                 error=type(error).__name__,
             )
             return DeliveryResult(ok=False, error=str(error))
-        return DeliveryResult(ok=True)
+        return DeliveryResult(ok=True, message_id=getattr(message, "message_id", None))
+
+    async def _edit(
+        self,
+        chat_id: int,
+        message_id: int,
+        text: str,
+        **kwargs: Any,
+    ) -> DeliveryResult:
+        try:
+            await self._bot.edit_message_text(
+                chat_id=chat_id,
+                message_id=message_id,
+                text=text,
+                **kwargs,
+            )
+        except TelegramBadRequest as error:
+            if "message is not modified" in str(error).lower():
+                return DeliveryResult(ok=True, message_id=message_id)
+            self._logger.warning(
+                "notification.edit_failed",
+                chat_id=chat_id,
+                message_id=message_id,
+                error=type(error).__name__,
+            )
+            return DeliveryResult(ok=False, error=str(error))
+        except TelegramAPIError as error:
+            self._logger.warning(
+                "notification.edit_failed",
+                chat_id=chat_id,
+                message_id=message_id,
+                error=type(error).__name__,
+            )
+            return DeliveryResult(ok=False, error=str(error))
+        return DeliveryResult(ok=True, message_id=message_id)
+
+    async def _send_or_edit(
+        self,
+        chat_id: int,
+        text: str,
+        *,
+        message_id: int | None = None,
+        **kwargs: Any,
+    ) -> DeliveryResult:
+        if message_id is not None:
+            edited = await self._edit(chat_id, message_id, text, **kwargs)
+            if edited.ok:
+                return edited
+        return await self._send(chat_id, text, **kwargs)
 
     async def send_notify_available(self, user: User, travel_date: date) -> DeliveryResult:
         return await self._send(
@@ -68,15 +117,44 @@ class AiogramNotifier:
             reply_markup=buy_ticket_reminder_keyboard(ticket_url),
         )
 
+    async def send_auto_book_progress(
+        self,
+        user: User,
+        track: TrackedRide,
+        elapsed_seconds: int = 0,
+    ) -> DeliveryResult:
+        return await self._send(
+            user.chat_id,
+            format_auto_book_progress(track, elapsed_seconds),
+            parse_mode="HTML",
+        )
+
+    async def update_auto_book_progress(
+        self,
+        user: User,
+        message_id: int,
+        track: TrackedRide,
+        elapsed_seconds: int,
+    ) -> DeliveryResult:
+        return await self._edit(
+            user.chat_id,
+            message_id,
+            format_auto_book_progress(track, elapsed_seconds),
+            parse_mode="HTML",
+        )
+
     async def send_auto_book_failure(
         self,
         user: User,
         track: TrackedRide,
         error: str,
+        *,
+        message_id: int | None = None,
     ) -> DeliveryResult:
-        return await self._send(
+        return await self._send_or_edit(
             user.chat_id,
             format_auto_book_failure(track, error),
+            message_id=message_id,
             parse_mode="HTML",
         )
 
@@ -85,10 +163,13 @@ class AiogramNotifier:
         user: User,
         order: AutoBookOrder,
         order_url: str,
+        *,
+        message_id: int | None = None,
     ) -> DeliveryResult:
-        return await self._send(
+        return await self._send_or_edit(
             user.chat_id,
             format_auto_book_success(order),
+            message_id=message_id,
             parse_mode="HTML",
             reply_markup=auto_book_success_keyboard(order.id, order_url),
         )
