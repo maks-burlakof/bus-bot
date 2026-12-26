@@ -765,6 +765,7 @@ async def test_start_extra_commands(bot_user, bot_chat, app_container: Container
     assert not any("/extra_admin" in text for text in extra_texts)
     await bot_user.send("/menu")
     assert any("Главное меню" in text for text in _texts(bot_chat))
+    assert not any("Кнопки на месте" in text for text in _texts(bot_chat))
     await bot_user.send("/secret")
     assert any("по пиву" in text for text in _texts(bot_chat))
     await bot_user.send("/help")

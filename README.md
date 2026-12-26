@@ -19,6 +19,9 @@ Actions.
 
 ## Documentation
 
+The documentation is published at <https://maks-burlakof.github.io/bus-bot/> and
+updated automatically on every push to `main`.
+
 - [Quick start: Docker Compose](docs/index.md)
 - [Quick start: Local development](docs/quickstart/local-development.md)
 - [Learn](docs/learn/index.md) — concepts in learning order, starting with
@@ -49,6 +52,9 @@ Documentation checks run in CI and are available locally:
 uv run python scripts/check_docs.py
 uv run --group docs mkdocs build --strict
 ```
+
+The `Docs` workflow builds and publishes the site to GitHub Pages on pushes to
+`main`; it can also be run manually with the `workflow_dispatch` trigger.
 
 ## License
 

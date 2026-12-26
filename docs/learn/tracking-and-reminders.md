@@ -60,6 +60,9 @@ A user creates a tracked ride from the search-like flow opened by
   that route;
 - the number of active tracks is limited by
   [track_limit](users-and-access.md#user-limits);
+- when the user has **Auto-book permission**, an active **Atlas account**, and
+  spare room under the **Auto-book limit**, a new track is created as an
+  [Auto-book track](../auto-book.md#auto-book-track) by default;
 - removing a track sets its status to `cancelled`.
 
 The list shows active tracks, including how many tracks share the same route.
