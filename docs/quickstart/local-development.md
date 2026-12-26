@@ -1,7 +1,7 @@
 # Quick start: Local development
 
 You will have Bus Bot running directly from the repository with `uv`, using
-MongoDB Atlas (`bus_bot_dev` database) and the settings in your local `.env`.
+MongoDB Atlas (`bus-bot-dev` database) and the settings in your local `.env`.
 
 ## Prerequisites
 
@@ -13,7 +13,7 @@ MongoDB Atlas (`bus_bot_dev` database) and the settings in your local `.env`.
 
 ```bash
 cp .env.example .env
-# edit BOT_TOKEN, ADMIN_CHAT_ID, MONGODB_URL, and MONGODB_DATABASE=bus_bot_dev
+# edit BOT_TOKEN, ADMIN_CHAT_ID, MONGODB_URL, and MONGODB_DATABASE=bus-bot-dev
 uv sync
 uv run pre-commit install
 uv run python -m bus_bot
@@ -34,7 +34,7 @@ account; the bot answers with the main menu.
 
 The application is also installed as the
 [`bot`](../reference/cli.md#bot) console command, so `uv run bot` is equivalent
-to `uv run python -m bus_bot`. Local data lives in the `bus_bot_dev` MongoDB
+to `uv run python -m bus_bot`. Local data lives in the `bus-bot-dev` MongoDB
 database, and the rotating [log file](../learn/logging.md#log-file) defaults to
 `data/logs/bot.jsonl` beside [DATABASE_PATH](../reference/configuration.md#database_path).
 

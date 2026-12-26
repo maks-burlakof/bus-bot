@@ -48,7 +48,7 @@ mypy, ruff, and pre-commit.
 
 ## Optional checks
 
-Run the MongoDB adapter test against MongoDB Atlas (`bus_bot_dev`) or a local
+Run the MongoDB adapter test against MongoDB Atlas (`bus-bot-dev`) or a local
 replica set. Transactions require a replica set, so a standalone `mongod` is
 not sufficient:
 

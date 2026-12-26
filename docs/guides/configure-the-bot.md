@@ -20,7 +20,7 @@ the [configuration reference](../reference/configuration.md).
 3. Configure MongoDB Atlas. The default backend is MongoDB: set
    [MONGODB_URL](../reference/configuration.md#mongodb_url) to the cluster SRV
    URI and [MONGODB_DATABASE](../reference/configuration.md#mongodb_database) to
-   `bus_bot_dev` for local development or `bus_bot` for production. See
+   `bus-bot-dev` for local development or `bus_bot` for production. See
    [Run with MongoDB](run-with-mongodb.md). SQLite remains selectable with
    [DB_BACKEND](../reference/configuration.md#db_backend) and
    [DATABASE_PATH](../reference/configuration.md#database_path) for legacy

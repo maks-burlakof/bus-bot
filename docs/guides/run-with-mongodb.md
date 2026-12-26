@@ -8,7 +8,7 @@ Telegram routers do not change.
 
 In the Atlas project and cluster, keep two databases:
 
-- `bus_bot_dev` for local development and integration tests;
+- `bus-bot-dev` for local development and integration tests;
 - `bus_bot` for production.
 
 MongoDB creates a database on the first write. `MongoDatabase.connect()` also
@@ -28,7 +28,7 @@ backup and for the SQLite migration tests.
    DB_BACKEND=mongodb
    ENVIRONMENT=development
    MONGODB_URL=mongodb+srv://USER:PASSWORD@bus-bot.xxxxx.mongodb.net/?retryWrites=true&w=majority&appName=bus-bot
-   MONGODB_DATABASE=bus_bot_dev
+   MONGODB_DATABASE=bus-bot-dev
    ```
 
    The settings are documented at
