@@ -83,7 +83,7 @@ save_diagnostics() {
     printf '%s\n' '--- inspect ---'
     docker inspect "$CONTAINER_NAME" 2>&1 || true
     printf '%s\n' '--- logs ---'
-    docker logs --no-color "$CONTAINER_NAME" 2>&1 || true
+    docker logs "$CONTAINER_NAME" 2>&1 || true
     printf '%s\n' '--- compose ps ---'
     compose "$IMAGE_TAG" ps 2>&1 || true
   } > "$file" 2>&1 || true
@@ -196,11 +196,11 @@ wait_for_healthy() {
     if [ "$health" = "healthy" ]; then
       logs_started=0
       logs_scheduler=0
-      if docker logs --no-color "$CONTAINER_NAME" 2>&1 | grep -F 'bot.connected' >/dev/null 2>&1; then
+      if docker logs "$CONTAINER_NAME" 2>&1 | grep -F 'bot.connected' >/dev/null 2>&1; then
         logs_started=1
       fi
       if [ "$need_scheduler" -eq 1 ]; then
-        if docker logs --no-color "$CONTAINER_NAME" 2>&1 | grep -F 'scheduler.started' >/dev/null 2>&1; then
+        if docker logs "$CONTAINER_NAME" 2>&1 | grep -F 'scheduler.started' >/dev/null 2>&1; then
           logs_scheduler=1
         fi
       else
