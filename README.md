@@ -14,6 +14,10 @@ notification when something appears.
 The project is built with Clean Architecture, aiogram 3, async SQLite or MongoDB,
 pydantic-settings, structlog, uv, Docker and GitHub Actions.
 
+## Documentation
+
+- [Auto-book](docs/auto-book.md) — user flow, Atlasbus endpoints, booking flow, data model, configuration, and pitfalls.
+
 ## Architecture
 
 ```mermaid

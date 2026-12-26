@@ -229,3 +229,26 @@ async def test_test_track(
     assert outcome is not None
     assert outcome.track.status is TrackStatus.ACTIVE
     assert outcome.ride.free_seats == 2
+
+
+async def test_test_track_searches_beyond_first_days(
+    db: SqliteDatabase,
+    clock: FixedClock,
+    user: TelegramProfile,
+    provider: FakeRideProvider,
+) -> None:
+    for offset in range(5):
+        await db.tracks.create(
+            user.user_id,
+            clock.today() + timedelta(days=offset),
+            "Витебск",
+            "Минск",
+            time(4, 30),
+            clock.now(),
+        )
+    expected_date = clock.today() + timedelta(days=5)
+    outcome = await RunTestTrackUseCase(db, clock, provider)(user.user_id)
+    assert outcome is not None
+    assert outcome.travel_date == expected_date
+    assert outcome.ride.free_seats == 2
+    assert provider.searches == [("Витебск", "Минск", expected_date)]
