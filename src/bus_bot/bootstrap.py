@@ -197,7 +197,14 @@ class Container:
         )
         self.set_passenger_profile = SetPassengerProfileUseCase(db, clock)
         self.set_track_auto_book = SetTrackAutoBookUseCase(db, clock)
-        self.auto_book_ticket = AutoBookTicketUseCase(db, clock, self.atlas_client, self.get_atlas_id_token)
+        self.auto_book_ticket = AutoBookTicketUseCase(
+            db,
+            clock,
+            self.atlas_client,
+            self.get_atlas_id_token,
+            order_ready_timeout=settings.autobook_order_ready_timeout_seconds,
+            order_ready_poll_interval=settings.autobook_order_ready_poll_interval_seconds,
+        )
         self.cancel_auto_book_order = CancelAutoBookOrderUseCase(db, clock, self.atlas_client, self.get_atlas_id_token)
         self.search_rides = SearchRidesUseCase(db, clock, provider)
         self.clean_search_history = CleanSearchHistoryUseCase(db, clock)

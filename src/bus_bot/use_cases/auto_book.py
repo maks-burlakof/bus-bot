@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import time
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -27,7 +29,13 @@ from bus_bot.domain.models import (
     User,
 )
 from bus_bot.domain.phone import phone_digits
-from bus_bot.ports.atlas import AtlasClient, AtlasOrderRequest, AtlasPassengerRequest, SavedPassenger
+from bus_bot.ports.atlas import (
+    AtlasClient,
+    AtlasOrderRequest,
+    AtlasOrderSummary,
+    AtlasPassengerRequest,
+    SavedPassenger,
+)
 from bus_bot.ports.clock import Clock
 from bus_bot.ports.database import Database
 from bus_bot.use_cases.atlas_auth import ExpireAtlasAccountUseCase, GetAtlasIdTokenUseCase
@@ -171,11 +179,40 @@ class AutoBookTicketUseCase:
         clock: Clock,
         client: AtlasClient,
         get_id_token: GetAtlasIdTokenUseCase,
+        *,
+        order_ready_timeout: float = 300.0,
+        order_ready_poll_interval: float = 5.0,
     ) -> None:
         self._db = db
         self._clock = clock
         self._client = client
         self._get_id_token = get_id_token
+        self._order_ready_timeout = order_ready_timeout
+        self._order_ready_poll_interval = order_ready_poll_interval
+
+    async def _wait_for_order_ready(self, id_token: str, order_id: str) -> AtlasOrderSummary:
+        deadline = time.monotonic() + self._order_ready_timeout
+        started = time.monotonic()
+        while True:
+            summary = await self._client.get_order_summary(id_token, order_id)
+            if summary.ticket_number is not None:
+                logger.info(
+                    "autobook.order_ready",
+                    order_id=order_id,
+                    waited_ms=int((time.monotonic() - started) * 1000),
+                )
+                return summary
+            if summary.status in {"error", "cancelled", "expired"}:
+                raise AutoBookError("Atlasbus не смог оформить бронирование")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                logger.warning(
+                    "autobook.order_not_ready",
+                    order_id=order_id,
+                    status=summary.status,
+                )
+                raise AutoBookError("Atlasbus не подтвердил бронирование вовремя")
+            await asyncio.sleep(min(self._order_ready_poll_interval, remaining))
 
     async def __call__(self, track: TrackedRide, user: User, ride: Ride) -> AutoBookOrder:
         if not user.auto_book_enabled:
@@ -255,6 +292,7 @@ class AutoBookTicketUseCase:
             )
             order_id = await self._client.create_order(id_token, request)
             try:
+                await self._wait_for_order_ready(id_token, order_id)
                 await self._client.confirm_order(id_token, order_id, "cash")
                 await self._client.mark_waiting_confirmation(id_token, order_id)
                 summary = await self._client.get_order_summary(id_token, order_id)

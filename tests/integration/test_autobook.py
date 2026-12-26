@@ -329,6 +329,7 @@ async def test_auto_book_ticket_success_and_passengers(db: SqliteDatabase, clock
         "get_booking_info",
         "get_saved_passengers",
         "create_order",
+        "get_order_summary",
         "confirm_order",
         "mark_waiting_confirmation",
         "get_order_summary",
@@ -350,6 +351,101 @@ async def test_auto_book_ticket_success_and_passengers(db: SqliteDatabase, clock
     assert existing_client.order_requests[0].passengers[0].id == 555
     assert second_order.price == 13
     assert second_order.ticket_number == "ticket-2"
+
+
+async def test_auto_book_waits_until_order_is_ready(db: SqliteDatabase, clock: FixedClock) -> None:
+    profile = await _create_user(db, clock)
+    await SetPassengerProfileUseCase(db, clock)(profile.user_id, "Максим", "Бурлаков")
+    await _link_account(db, clock, profile.user_id)
+    track = await db.tracks.create(
+        profile.user_id,
+        clock.today() + timedelta(days=2),
+        "Витебск",
+        "Минск",
+        dt_time(4, 30),
+        clock.now(),
+    )
+    await db.tracks.set_auto_book(track.id, profile.user_id, True, clock.now())
+    user = await db.users.get(profile.user_id)
+    assert user is not None
+
+    client = FakeAtlasClient(
+        order_summary_responses=[
+            AtlasOrderSummary("atlas-order-1", None, None, "unknown"),
+            AtlasOrderSummary("atlas-order-1", None, None, "unknown"),
+            AtlasOrderSummary("atlas-order-1", "ticket-ready", 13, "booked"),
+            AtlasOrderSummary("atlas-order-1", "ticket-ready", 13, "waiting_confirmation"),
+        ],
+    )
+    use_case = AutoBookTicketUseCase(
+        db,
+        clock,
+        client,
+        GetAtlasIdTokenUseCase(db, clock, client, CIPHER),
+        order_ready_timeout=60,
+        order_ready_poll_interval=0,
+    )
+    order = await use_case(track, user, _ride())
+    assert order.ticket_number == "ticket-ready"
+    assert order.status is AutoBookOrderStatus.BOOKED
+    assert client.confirmed_orders == ["atlas-order-1"]
+    assert client.calls == [
+        "refresh",
+        "get_booking_info",
+        "get_saved_passengers",
+        "create_order",
+        "get_order_summary",
+        "get_order_summary",
+        "get_order_summary",
+        "confirm_order",
+        "mark_waiting_confirmation",
+        "get_order_summary",
+    ]
+
+
+async def test_auto_book_order_ready_failures(db: SqliteDatabase, clock: FixedClock) -> None:
+    profile = await _create_user(db, clock)
+    await SetPassengerProfileUseCase(db, clock)(profile.user_id, "Максим", "Бурлаков")
+    await _link_account(db, clock, profile.user_id)
+    track = await db.tracks.create(
+        profile.user_id,
+        clock.today() + timedelta(days=2),
+        "Витебск",
+        "Минск",
+        dt_time(4, 30),
+        clock.now(),
+    )
+    user = await db.users.get(profile.user_id)
+    assert user is not None
+
+    pending = AtlasOrderSummary("atlas-order-1", None, None, "unknown")
+    client = FakeAtlasClient(order_summary=pending)
+    use_case = AutoBookTicketUseCase(
+        db,
+        clock,
+        client,
+        GetAtlasIdTokenUseCase(db, clock, client, CIPHER),
+        order_ready_timeout=0,
+        order_ready_poll_interval=0,
+    )
+    with pytest.raises(AutoBookError, match="не подтвердил"):
+        await use_case(track, user, _ride())
+    assert client.confirmed_orders == []
+    assert client.canceled_orders == ["atlas-order-1"]
+
+    client = FakeAtlasClient(order_summary=AtlasOrderSummary("atlas-order-1", None, None, "error"))
+    use_case = AutoBookTicketUseCase(
+        db,
+        clock,
+        client,
+        GetAtlasIdTokenUseCase(db, clock, client, CIPHER),
+        order_ready_timeout=60,
+        order_ready_poll_interval=0,
+    )
+    with pytest.raises(AutoBookError, match="не смог"):
+        await use_case(track, user, _ride())
+    assert client.confirmed_orders == []
+    assert client.canceled_orders == ["atlas-order-1"]
 
 
 async def test_auto_book_ticket_validation_and_errors(db: SqliteDatabase, clock: FixedClock) -> None:

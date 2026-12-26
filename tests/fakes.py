@@ -182,6 +182,7 @@ class FakeAtlasClient:
     booking_info: AtlasRideBookingInfo | None = None
     order_id: str = "atlas-order-1"
     order_summary: AtlasOrderSummary | None = None
+    order_summary_responses: list[AtlasOrderSummary] = field(default_factory=list)
     request_code_error: Exception | None = None
     verify_error: Exception | None = None
     refresh_error: Exception | None = None
@@ -281,6 +282,8 @@ class FakeAtlasClient:
         self.calls.append("get_order_summary")
         if self.get_order_error is not None:
             raise self.get_order_error
+        if self.order_summary_responses:
+            return self.order_summary_responses.pop(0)
         if self.order_summary is not None:
             return self.order_summary
         return AtlasOrderSummary(
