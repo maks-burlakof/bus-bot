@@ -28,6 +28,7 @@ from bus_bot.domain.models import (
 )
 from bus_bot.ports.atlas import (
     AtlasOrderSummary,
+    AtlasOrderVerification,
     AtlasRideBookingInfo,
     AtlasStop,
     AtlasTokens,
@@ -329,12 +330,14 @@ async def test_auto_book_ticket_success_and_passengers(db: SqliteDatabase, clock
         "get_booking_info",
         "get_saved_passengers",
         "create_order",
+        "verify_order",
         "get_order_summary",
         "confirm_order",
         "mark_waiting_confirmation",
         "get_order_summary",
     ]
     assert client.confirmed_orders == ["atlas-order-1"]
+    assert client.verified_orders == ["atlas-order-1"]
 
     existing_client = FakeAtlasClient(
         saved_passengers=[SavedPassenger(id=555, first_name="МАКСИМ", last_name="Бурлаков")],
@@ -394,8 +397,11 @@ async def test_auto_book_waits_until_order_is_ready(db: SqliteDatabase, clock: F
         "get_booking_info",
         "get_saved_passengers",
         "create_order",
+        "verify_order",
         "get_order_summary",
+        "verify_order",
         "get_order_summary",
+        "verify_order",
         "get_order_summary",
         "confirm_order",
         "mark_waiting_confirmation",
@@ -434,6 +440,22 @@ async def test_auto_book_order_ready_failures(db: SqliteDatabase, clock: FixedCl
     assert client.canceled_orders == ["atlas-order-1"]
 
     client = FakeAtlasClient(order_summary=AtlasOrderSummary("atlas-order-1", None, None, "error"))
+    use_case = AutoBookTicketUseCase(
+        db,
+        clock,
+        client,
+        GetAtlasIdTokenUseCase(db, clock, client, CIPHER),
+        order_ready_timeout=60,
+        order_ready_poll_interval=0,
+    )
+    with pytest.raises(AutoBookError, match="не смог"):
+        await use_case(track, user, _ride())
+    assert client.confirmed_orders == []
+    assert client.canceled_orders == ["atlas-order-1"]
+
+    client = FakeAtlasClient(
+        verification=AtlasOrderVerification(status="booking-refused", booking_failed=True),
+    )
     use_case = AutoBookTicketUseCase(
         db,
         clock,

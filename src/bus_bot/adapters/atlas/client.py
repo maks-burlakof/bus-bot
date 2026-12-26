@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any
 from urllib.parse import quote
@@ -21,6 +22,7 @@ from bus_bot.domain.errors import (
 from bus_bot.ports.atlas import (
     AtlasOrderRequest,
     AtlasOrderSummary,
+    AtlasOrderVerification,
     AtlasRideBookingInfo,
     AtlasStop,
     AtlasTokens,
@@ -38,6 +40,16 @@ _WEB_USER_AGENT = (
 
 def _log_url(url: str) -> str:
     return _LONG_DIGITS.sub(lambda match: f"***{match.group(0)[-2:]}", url)
+
+
+@dataclass(frozen=True, slots=True)
+class _RideStop:
+    stop: AtlasStop
+    important: bool
+    timestamp: float
+    boarding_available: bool
+    alighting_available: bool
+    index: int
 
 
 def _error_message(payload: Any, default: str) -> str:
@@ -333,15 +345,83 @@ class AtlasApiClient:
         return passengers
 
     @staticmethod
-    def _parse_stops(value: Any) -> tuple[AtlasStop, ...]:
+    def _parse_stop_options(value: Any) -> list[_RideStop]:
         if not isinstance(value, list):
-            return ()
-        stops: list[AtlasStop] = []
-        for item in value:
+            return []
+        options: list[_RideStop] = []
+        for index, item in enumerate(value):
             if not isinstance(item, dict) or not item.get("id"):
                 continue
-            stops.append(AtlasStop(id=str(item["id"]), name=str(item.get("desc") or "")))
-        return tuple(stops)
+            timestamp = 0.0
+            raw_datetime = item.get("datetime")
+            if isinstance(raw_datetime, str):
+                try:
+                    parsed = datetime.fromisoformat(raw_datetime)
+                except ValueError:
+                    parsed = None
+                if parsed is not None:
+                    if parsed.tzinfo is None:
+                        parsed = parsed.replace(tzinfo=UTC)
+                    timestamp = parsed.timestamp()
+            options.append(
+                _RideStop(
+                    stop=AtlasStop(id=str(item["id"]), name=str(item.get("desc") or "")),
+                    important=bool(item.get("important")),
+                    timestamp=timestamp,
+                    boarding_available=item.get("boardingAvailable") is not False,
+                    alighting_available=item.get("alightingAvailable") is not False,
+                    index=index,
+                )
+            )
+        return options
+
+    @staticmethod
+    def _sorted_stop_options(options: list[_RideStop]) -> list[_RideStop]:
+        return sorted(options, key=lambda option: (option.timestamp, option.index))
+
+    @classmethod
+    def _default_pickup_stop(cls, options: list[_RideStop]) -> AtlasStop | None:
+        if not options:
+            return None
+        ordered = cls._sorted_stop_options(options)
+        important = [option for option in ordered if option.important]
+        chosen = important[0] if important else options[0]
+        if chosen.boarding_available:
+            return chosen.stop
+        later = [
+            option
+            for option in ordered
+            if option is not chosen and option.timestamp >= chosen.timestamp and option.boarding_available
+        ]
+        return (later[0] if later else chosen).stop
+
+    @classmethod
+    def _default_discharge_stop(cls, options: list[_RideStop]) -> AtlasStop | None:
+        if not options:
+            return None
+        ordered = cls._sorted_stop_options(options)
+        important = [option for option in ordered if option.important]
+        chosen = important[-1] if important else options[-1]
+        if chosen.alighting_available:
+            return chosen.stop
+        earlier = [
+            option
+            for option in ordered
+            if option is not chosen and option.timestamp <= chosen.timestamp and option.alighting_available
+        ]
+        return (earlier[-1] if earlier else chosen).stop
+
+    @staticmethod
+    def _prioritize_stop(
+        stops: tuple[AtlasStop, ...],
+        chosen: AtlasStop | None,
+        *,
+        first: bool,
+    ) -> tuple[AtlasStop, ...]:
+        if chosen is None:
+            return stops
+        rest = tuple(stop for stop in stops if stop.id != chosen.id)
+        return (chosen, *rest) if first else (*rest, chosen)
 
     async def get_booking_info(
         self,
@@ -368,8 +448,18 @@ class AtlasApiClient:
         )
         if not isinstance(ride_info, dict):
             raise AtlasError("Не удалось получить информацию о рейсе")
-        pickup_stops = self._parse_stops(ride_info.get("pickupStops"))
-        discharge_stops = self._parse_stops(ride_info.get("dischargeStops"))
+        pickup_options = self._parse_stop_options(ride_info.get("pickupStops"))
+        discharge_options = self._parse_stop_options(ride_info.get("dischargeStops"))
+        pickup_stops = self._prioritize_stop(
+            tuple(option.stop for option in pickup_options),
+            self._default_pickup_stop(pickup_options),
+            first=True,
+        )
+        discharge_stops = self._prioritize_stop(
+            tuple(option.stop for option in discharge_options),
+            self._default_discharge_stop(discharge_options),
+            first=False,
+        )
         params = dict(base_params)
         if pickup_stops:
             params["fromStopId"] = pickup_stops[0].id
@@ -466,6 +556,19 @@ class AtlasApiClient:
             f"/api/orders/{quote(order_id, safe='')}/confirm",
             json={"paymentType": payment_type},
             id_token=id_token,
+        )
+
+    async def verify_order(self, id_token: str, order_id: str) -> AtlasOrderVerification:
+        payload = await self._request_json(
+            "POST",
+            f"/api/v2/orders/{quote(order_id, safe='')}/verify",
+            id_token=id_token,
+        )
+        if not isinstance(payload, dict):
+            return AtlasOrderVerification(status="unknown", booking_failed=False)
+        return AtlasOrderVerification(
+            status=str(payload.get("status") or "unknown"),
+            booking_failed=bool(payload.get("bookingFailed")),
         )
 
     async def mark_waiting_confirmation(self, id_token: str, order_id: str) -> None:

@@ -19,6 +19,7 @@ from bus_bot.domain.errors import (
 )
 from bus_bot.ports.atlas import (
     AtlasOrderRequest,
+    AtlasOrderVerification,
     AtlasPassengerRequest,
     AtlasTokens,
     SmsCodeRequested,
@@ -295,6 +296,106 @@ async def test_booking_info_parsing() -> None:
         )
 
 
+async def test_booking_info_selects_stops_like_site() -> None:
+    seen: list[dict[str, Any]] = []
+
+    def handler(method: str, url: str, kwargs: dict[str, Any]) -> tuple[int, Any]:
+        if url.endswith("/ride-info"):
+            return 200, {
+                "price": 20,
+                "bookFields": ["phone", "name", "surname"],
+                "paymentTypes": ["cash"],
+                "pickupStops": [
+                    {"id": "p-early", "desc": "Ранняя", "important": False, "datetime": "2027-01-06T03:45:00"},
+                    {"id": "p-main", "desc": "Главная", "important": True, "datetime": "2027-01-06T04:30:00"},
+                    {"id": "p-late", "desc": "Поздняя", "important": False, "datetime": "2027-01-06T04:45:00"},
+                ],
+                "dischargeStops": [
+                    {"id": "d-mid", "desc": "Промежуточная", "important": False, "datetime": "2027-01-06T07:00:00"},
+                    {"id": "d-main", "desc": "Главная", "important": True, "datetime": "2027-01-06T08:40:00"},
+                    {"id": "d-late", "desc": "Поздняя", "important": False, "datetime": "2027-01-06T09:10:00"},
+                ],
+            }
+        if url.endswith("/book-params"):
+            seen.append(kwargs["params"])
+            return 200, {"seats": [], "ticketTypes": [{"code": "adult", "price": 20, "isDefault": True}]}
+        raise AssertionError(url)
+
+    client, _ = _client(handler)
+    info = await client.get_booking_info(
+        "token",
+        ride_id="r",
+        operator_id="1",
+        from_id="a",
+        to_id="b",
+        travel_date=date(2027, 1, 6),
+    )
+    assert info.pickup_stops[0].id == "p-main"
+    assert info.discharge_stops[-1].id == "d-main"
+    assert seen == [
+        {
+            "from_id": "a",
+            "to_id": "b",
+            "date": "2027-01-06",
+            "operatorId": "1",
+            "fromStopId": "p-main",
+            "toStopId": "d-main",
+        }
+    ]
+
+
+async def test_booking_info_shifts_unavailable_stops() -> None:
+    seen: list[dict[str, Any]] = []
+
+    def handler(method: str, url: str, kwargs: dict[str, Any]) -> tuple[int, Any]:
+        if url.endswith("/ride-info"):
+            return 200, {
+                "price": 20,
+                "bookFields": ["phone", "name", "surname"],
+                "paymentTypes": ["cash"],
+                "pickupStops": [
+                    {"id": "p-before", "desc": "До", "important": False, "datetime": "2027-01-06T04:00:00"},
+                    {
+                        "id": "p-main",
+                        "desc": "Главная",
+                        "important": True,
+                        "datetime": "2027-01-06T04:30:00",
+                        "boardingAvailable": False,
+                    },
+                    {"id": "p-next", "desc": "Следующая", "important": False, "datetime": "2027-01-06T04:45:00"},
+                ],
+                "dischargeStops": [
+                    {"id": "d-prev", "desc": "До", "important": False, "datetime": "2027-01-06T08:00:00"},
+                    {
+                        "id": "d-main",
+                        "desc": "Главная",
+                        "important": True,
+                        "datetime": "2027-01-06T08:40:00",
+                        "alightingAvailable": False,
+                    },
+                    {"id": "d-after", "desc": "После", "important": False, "datetime": "2027-01-06T09:00:00"},
+                ],
+            }
+        if url.endswith("/book-params"):
+            seen.append(kwargs["params"])
+            return 200, {"ticketTypes": [{"code": "adult", "price": 20, "isDefault": True}]}
+        raise AssertionError(url)
+
+    client, _ = _client(handler)
+    info = await client.get_booking_info(
+        "token",
+        ride_id="r",
+        operator_id="1",
+        from_id="a",
+        to_id="b",
+        travel_date=date(2027, 1, 6),
+    )
+    assert info.pickup_stops[0].id == "p-next"
+    assert info.discharge_stops[-1].id == "d-prev"
+    assert seen[0]["fromStopId"] == "p-next"
+    assert seen[0]["toStopId"] == "d-prev"
+
+
 async def test_order_lifecycle_methods() -> None:
     calls: list[tuple[str, str, Any]] = []
 
@@ -302,6 +403,8 @@ async def test_order_lifecycle_methods() -> None:
         calls.append((method, url, kwargs.get("json")))
         if method == "POST" and url.endswith("/api/orders"):
             return 201, {"orderId": "order-1"}
+        if method == "POST" and url.endswith("/api/v2/orders/order-1/verify"):
+            return 200, {"status": "booked", "bookingFailed": False}
         if url.endswith("/confirm"):
             return 201, {"success": True}
         if url.endswith("/updateStatus/waiting_confirmation"):
@@ -344,18 +447,27 @@ async def test_order_lifecycle_methods() -> None:
     assert body["passengers"][0]["seatCode"] == 0
     assert "cookieConsent" in body and "attribution" in body
 
+    verification = await client.verify_order("token", "order-1")
+    assert verification == AtlasOrderVerification(status="booked", booking_failed=False)
+    assert calls[1][0] == "POST"
+    assert calls[1][1] == f"{BASE}/api/v2/orders/order-1/verify"
+    assert calls[1][2] is None
     await client.confirm_order("token", "order-1")
-    assert calls[1][2] == {"paymentType": "cash"}
+    assert calls[2][2] == {"paymentType": "cash"}
     await client.confirm_order("token", "order-1", payment_type="card")
-    assert calls[2][2] == {"paymentType": "card"}
+    assert calls[3][2] == {"paymentType": "card"}
     await client.mark_waiting_confirmation("token", "order-1")
-    assert calls[3][2] == {"updateTickets": True}
+    assert calls[4][2] == {"updateTickets": True}
     summary = await client.get_order_summary("token", "order-1")
     assert summary.ticket_number == "ims4:6197792"
     assert summary.price == 13
     assert summary.status == "booked"
     await client.cancel_order("token", "order-1")
-    assert calls[5][1].endswith("/api/orders/order-1/cancel")
+    assert calls[6][1].endswith("/api/orders/order-1/cancel")
+
+    client, _ = _client(lambda *_: (200, {"status": "booking-refused", "bookingFailed": True}))
+    verification = await client.verify_order("token", "order-1")
+    assert verification == AtlasOrderVerification(status="booking-refused", booking_failed=True)
 
     def number_fallback(method: str, url: str, kwargs: dict[str, Any]) -> tuple[int, Any]:
         return 200, {"tickets": [{"data": {"number": "123"}}], "price": None, "status": "active"}
@@ -373,4 +485,6 @@ async def test_order_lifecycle_methods() -> None:
     client, _ = _client(lambda *_: (200, "not-dict"))
     summary = await client.get_order_summary("token", "order-1")
     assert summary.status == "unknown"
+    verification = await client.verify_order("token", "order-1")
+    assert verification == AtlasOrderVerification(status="unknown", booking_failed=False)
     await client.close()
