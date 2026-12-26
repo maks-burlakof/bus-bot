@@ -8,6 +8,11 @@ on:
         required: false
         default: ""
         type: string
+      debug_diagnostics:
+        description: "Print sanitized startup logs from the host after a failed deploy"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -329,6 +334,64 @@ jobs:
             message="deployment script exited with code ${exit_code}"
           fi
           exit 1
+
+      - name: Show sanitized host diagnostics
+        if: always() && inputs.debug_diagnostics == true && steps.deploy.outputs.result != 'success'
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+          DIAG_BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          DIAG_ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
+          DIAG_MONGODB_URL: ${{ secrets.MONGODB_URL }}
+          DIAG_ATLAS_TOKEN_KEY: ${{ secrets.ATLAS_TOKEN_KEY }}
+        run: |
+          set -uo pipefail
+          ssh_dir="$RUNNER_TEMP/ssh"
+          if [ ! -f "$ssh_dir/id_deploy" ]; then
+            echo "No SSH credentials available"
+            exit 0
+          fi
+          port="${DEPLOY_PORT:-22}"
+          ssh_opts=(
+            -i "$ssh_dir/id_deploy"
+            -p "$port"
+            -o BatchMode=yes
+            -o StrictHostKeyChecking=yes
+            -o UserKnownHostsFile="$ssh_dir/known_hosts"
+            -o ConnectTimeout=15
+          )
+          remote="${DEPLOY_USER}@${DEPLOY_HOST}"
+          if [ -n "${DEPLOY_PATH:-}" ]; then
+            deploy_path="$DEPLOY_PATH"
+          else
+            deploy_path=$(ssh "${ssh_opts[@]}" "$remote" 'printf %s "$HOME/bus-bot"' 2>/dev/null || true)
+          fi
+          case "$deploy_path" in
+            /*) ;;
+            *) echo "Cannot resolve deploy path"; exit 0 ;;
+          esac
+          diag=$(ssh "${ssh_opts[@]}" "$remote" "ls -1t '$deploy_path'/.deploy/diagnostics-*.log 2>/dev/null | head -n 1" 2>/dev/null || true)
+          if [ -z "$diag" ]; then
+            echo "No diagnostics file found"
+            exit 0
+          fi
+          echo "Diagnostics file on host: $diag"
+          ssh "${ssh_opts[@]}" "$remote" "cat '$diag'" 2>/dev/null | python3 -c '
+          import os, sys
+
+          text = sys.stdin.read()
+          for name in ("DIAG_BOT_TOKEN", "DIAG_ADMIN_CHAT_ID", "DIAG_MONGODB_URL", "DIAG_ATLAS_TOKEN_KEY"):
+              value = os.environ.get(name, "")
+              if value:
+                  text = text.replace(value, "***")
+          if "--- logs ---" in text:
+              text = text.split("--- logs ---", 1)[1]
+              text = text.split("--- compose ps ---", 1)[0]
+          lines = text.splitlines()
+          print("\n".join(lines[-150:]))
+          '
 
       - name: Finalize GitHub deployment
         if: always() && steps.deployment.outputs.id != ''
