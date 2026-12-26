@@ -4,6 +4,7 @@ import hashlib
 import json
 from datetime import date, datetime
 from typing import Any
+from urllib.parse import urlparse
 
 import aiohttp
 import pytest
@@ -173,7 +174,10 @@ async def test_auth_provider_and_verify_exchange() -> None:
 
 async def test_refresh_token_and_expired_session() -> None:
     def handler(method: str, url: str, kwargs: dict[str, Any]) -> tuple[int, Any]:
-        assert "securetoken.googleapis.com" in url
+        parsed = urlparse(url)
+        assert parsed.scheme == "https"
+        assert parsed.hostname == "securetoken.googleapis.com"
+        assert parsed.path == "/v1/token"
         assert kwargs["data"] == {"grant_type": "refresh_token", "refresh_token": "old"}
         return 200, {"id_token": "new-id", "refresh_token": "new-refresh"}
 
