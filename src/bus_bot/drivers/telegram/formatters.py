@@ -1,11 +1,20 @@
 from __future__ import annotations
 
+import re
+from collections.abc import Sequence
 from datetime import date, datetime
-from html import escape
+from html import escape, unescape
 from typing import TYPE_CHECKING
 
 from bus_bot.domain.models import AutoBookOrder, Ride, TrackedRide
 from bus_bot.domain.plural import plural
+from bus_bot.ports.atlas import (
+    AtlasBus,
+    AtlasOrder,
+    AtlasRefundQuote,
+    AtlasRideDetails,
+    AtlasTicket,
+)
 
 if TYPE_CHECKING:
     from bus_bot.drivers.telegram.texts import MessageCatalog
@@ -178,6 +187,239 @@ def format_auto_book_progress(track: TrackedRide, elapsed_seconds: int = 0) -> s
 
 def format_notify_notification(travel_date: date) -> str:
     return f"🔔 *Появились маршрутки!* \n📆 {format_date_long(travel_date)}\nНе забудь заказать!"
+
+
+_ORDER_STATUS_LABELS = {
+    "active": "✅ Активен",
+    "booked": "🟡 Забронирован",
+    "waiting_confirmation": "🟡 Ожидает подтверждения",
+    "confirmed": "✅ Подтверждён",
+    "unknown": "⏳ Обрабатывается",
+    "cancelled": "❌ Отменён",
+    "expired": "⌛ Истёк",
+    "error": "⚠️ Ошибка",
+    "landing": "🚌 Посадка",
+    "not_come": "🚫 Не пришёл",
+}
+_PAYMENT_LABELS = {
+    "cash": "наличными водителю",
+    "card": "картой онлайн",
+    "reccur": "картой (рекуррентно)",
+    "oplati": "Oplati",
+    "cash_desk": "в кассе",
+    "miles": "бонусами",
+}
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def format_atlas_order_status(status: str) -> str:
+    return _ORDER_STATUS_LABELS.get(status, status or "—")
+
+
+def payment_method_label(payment_method: str | None) -> str:
+    if not payment_method:
+        return "не указан"
+    return _PAYMENT_LABELS.get(payment_method, payment_method)
+
+
+def _format_bus(bus: AtlasBus | None) -> str:
+    if bus is None:
+        return ""
+    model = " ".join(part for part in (bus.mark, bus.model) if part)
+    parts = [part for part in (model, bus.reg, bus.color) if part]
+    return " · ".join(parts)
+
+
+def _format_order_datetime(value: datetime | None) -> str:
+    if value is None:
+        return ""
+    return f"{format_date_long(value.date())} в {value.strftime('%H:%M')}"
+
+
+def format_order_button_label(order: AtlasOrder) -> str:
+    route = f"{order.city_from} → {order.city_to}".strip(" →")
+    when = format_date_short(order.departure.date()) if order.departure else ""
+    status = _ORDER_STATUS_LABELS.get(order.status, order.status)
+    parts = [part for part in (when, route, status) if part]
+    return " · ".join(parts)[:64]
+
+
+def format_tickets_list(orders: Sequence[AtlasOrder], *, kind: str) -> str:
+    header = "🎫 <b>Мои билеты</b>"
+    if kind == "history":
+        header += "\n<i>История заказов</i>"
+    if not orders:
+        empty = "История пока пуста." if kind == "history" else "Предстоящих поездок нет."
+        return header + "\n\n" + empty
+    blocks = [header]
+    for index, order in enumerate(orders, start=1):
+        route = f"{escape(order.city_from or '—')} → {escape(order.city_to or '—')}"
+        lines = [f"<b>{index}. {route}</b>"]
+        when = _format_order_datetime(order.departure)
+        if when:
+            lines.append(f"📆 {when}")
+        lines.append(f"{format_atlas_order_status(order.status)} · {order.price} {escape(order.currency)}")
+        numbers = ", ".join(
+            escape(ticket.number or ticket.id) for ticket in order.tickets if ticket.number or ticket.id
+        )
+        if numbers:
+            lines.append(f"🎫 {numbers}")
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
+
+
+def format_atlas_order_card(order: AtlasOrder) -> str:
+    lines = [
+        "🎫 <b>Заказ Atlasbus</b>",
+        f"Статус: {format_atlas_order_status(order.status)}",
+        "",
+    ]
+    route = f"{escape(order.city_from or '—')} → {escape(order.city_to or '—')}"
+    lines.append(f"🚌 <b>{route}</b>")
+    if order.route_name:
+        lines.append(f"<i>{escape(order.route_name)}</i>")
+    when = _format_order_datetime(order.departure)
+    if when:
+        lines.append(f"📆 {when}")
+    if order.pickup_stop:
+        lines.append(f"📍 Отправление: {escape(order.pickup_stop)}")
+    if order.discharge_stop:
+        lines.append(f"🏁 Прибытие: {escape(order.discharge_stop)}")
+    lines.append(f"💰 {order.price} {escape(order.currency)} · {escape(payment_method_label(order.payment_method))}")
+    if order.carrier_name:
+        lines.append(f"🚍 Перевозчик: {escape(order.carrier_name)}")
+    bus = _format_bus(order.bus)
+    if bus:
+        lines.append(f"🚐 Автобус: {escape(bus)}")
+    if order.tickets:
+        lines.append("")
+        lines.append("<b>Билеты:</b>")
+        for ticket in order.tickets:
+            parts = []
+            if ticket.passenger_name:
+                parts.append(escape(ticket.passenger_name))
+            if ticket.seat:
+                parts.append(f"место {escape(ticket.seat)}")
+            if ticket.ticket_type:
+                parts.append(escape(ticket.ticket_type))
+            line = "👤 " + (" · ".join(parts) if parts else "Билет")
+            if ticket.number:
+                line += f"\n🎫 <code>{escape(ticket.number)}</code>"
+            if ticket.status and ticket.status != order.status:
+                line += f" · {format_atlas_order_status(ticket.status)}"
+            if ticket.price:
+                line += f" · {ticket.price} {escape(order.currency)}"
+            lines.append(line)
+    if order.order_id:
+        lines.append("")
+        lines.append(f"🔖 Заказ: <code>{escape(order.order_id)}</code>")
+    return "\n".join(lines)
+
+
+def format_refund_confirmation(
+    order: AtlasOrder,
+    quote: AtlasRefundQuote,
+    *,
+    ticket: AtlasTicket | None = None,
+) -> str:
+    title = "❌ <b>Отменить билет?</b>" if ticket is not None else "❌ <b>Отменить бронь?</b>"
+    lines = [title, ""]
+    route = f"{escape(order.city_from or '—')} → {escape(order.city_to or '—')}"
+    lines.append(f"🚌 {route}")
+    when = _format_order_datetime(order.departure)
+    if when:
+        lines.append(f"📆 {when}")
+    if ticket is not None:
+        details = [part for part in (ticket.passenger_name, ticket.number or ticket.id) if part]
+        if details:
+            lines.append(f"🎫 {escape(' · '.join(details))}")
+    if quote.available and quote.amounts:
+        total = sum(amount.price for amount in quote.amounts)
+        methods = ", ".join(dict.fromkeys(payment_method_label(amount.payment_type) for amount in quote.amounts))
+        lines.append("")
+        lines.append(f"Возврат: <b>{total} {escape(order.currency)}</b> ({escape(methods)})")
+    else:
+        lines.append("")
+        lines.append("Возврат недоступен.")
+    lines.append("")
+    lines.append("Подтверди отмену.")
+    return "\n".join(lines)
+
+
+def _clean_api_html(raw: str) -> str:
+    if not raw:
+        return ""
+    text = re.sub(r"(?i)<li[^>]*>", "\n• ", raw)
+    text = re.sub(r"(?i)</p\s*>", "\n", text)
+    text = re.sub(r"(?i)<br\s*/?>", "\n", text)
+    text = _HTML_TAG_RE.sub("", text)
+    text = unescape(text)
+    lines = [line.strip() for line in text.splitlines()]
+    return "\n".join(line for line in lines if line)
+
+
+def format_atlas_ride_details(order: AtlasOrder, ride: AtlasRideDetails) -> str:
+    lines = ["🚌 <b>О рейсе</b>", ""]
+    route = f"{escape(order.city_from or '—')} → {escape(order.city_to or '—')}"
+    lines.append(f"<b>{route}</b>")
+    if ride.route_name:
+        lines.append(f"<i>{escape(ride.route_name)}</i>")
+    when = _format_order_datetime(order.departure)
+    if when:
+        lines.append(f"📆 {when}")
+    if ride.carrier_name:
+        lines.append(f"🚍 Перевозчик: {escape(ride.carrier_name)}")
+    if ride.legal_name and ride.legal_name != ride.carrier_name:
+        lines.append(f"🏢 {escape(ride.legal_name)}")
+    if ride.legal_address:
+        lines.append(f"📍 {escape(ride.legal_address)}")
+    if ride.carrier_phones:
+        phones = ", ".join(escape(phone) for phone in ride.carrier_phones)
+        lines.append(f"📞 {phones}")
+    bus = _format_bus(ride.bus)
+    if bus:
+        lines.append(f"🚐 Автобус: {escape(bus)}")
+    if ride.stops:
+        lines.append("")
+        lines.append("<b>Остановки:</b>")
+        for stop in ride.stops:
+            time_text = stop.datetime.strftime("%H:%M") if stop.datetime else "—"
+            city = stop.city.strip()
+            name = stop.name.strip()
+            label = name if not city else (name if name == city else f"{city} — {name}")
+            lines.append(f"• {time_text} {escape(label or '—')}")
+    sections = (
+        ("Условия возврата", ride.refund_conditions),
+        ("Багаж", ride.luggage_rules),
+        ("Животные", ride.animals_rules),
+    )
+    for title, raw in sections:
+        cleaned = _clean_api_html(raw)
+        if not cleaned:
+            continue
+        lines.append("")
+        lines.append(f"<b>{title}:</b>")
+        lines.append(escape(cleaned))
+    return "\n".join(lines)
+
+
+def format_tickets_expired(phone: str | None = None) -> str:
+    text = "⌛ <b>Сессия Atlasbus истекла</b>\n\nВойди в аккаунт Atlasbus заново, чтобы снова видеть свои билеты."
+    if phone:
+        text += f"\n\nСохранённый номер: <code>{escape(phone)}</code>"
+    return text
+
+
+def format_tickets_no_account() -> str:
+    return "🎫 <b>Мои билеты</b>\n\nЧтобы смотреть билеты и отменять брони, привяжи аккаунт Atlasbus."
+
+
+def format_tickets_unavailable() -> str:
+    return "Функции автобронирования недоступны. Попроси администратора включить доступ."
+
+
+def format_tickets_error() -> str:
+    return "Не удалось загрузить билеты. Попробуй ещё раз."
 
 
 def format_search_results(

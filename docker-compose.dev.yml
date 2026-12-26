@@ -12,7 +12,8 @@ services:
         required: true
     environment:
       ENVIRONMENT: development
-      DB_BACKEND: sqlite
+      DB_BACKEND: mongodb
+      MONGODB_DATABASE: bus_bot_dev
       DATABASE_PATH: /data/users.db
       TZ: Europe/Minsk
     volumes:

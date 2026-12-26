@@ -8,6 +8,7 @@ services:
       - path: .env
         required: false
     environment:
+      DB_BACKEND: mongodb
       DATABASE_PATH: /data/users.db
       TZ: Europe/Minsk
     volumes:

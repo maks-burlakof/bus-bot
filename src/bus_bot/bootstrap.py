@@ -57,6 +57,14 @@ from bus_bot.use_cases.notifications import (
     NotifyUsersJobUseCase,
     RemoveNotifyDateUseCase,
 )
+from bus_bot.use_cases.orders import (
+    CancelAtlasOrderUseCase,
+    CancelAtlasTicketUseCase,
+    GetAtlasOrderRideUseCase,
+    GetAtlasOrderUseCase,
+    GetAtlasRefundQuoteUseCase,
+    ListAtlasOrdersUseCase,
+)
 from bus_bot.use_cases.search import (
     AddFavoriteUseCase,
     CleanSearchHistoryUseCase,
@@ -206,6 +214,17 @@ class Container:
             order_ready_poll_interval=settings.autobook_order_ready_poll_interval_seconds,
         )
         self.cancel_auto_book_order = CancelAutoBookOrderUseCase(db, clock, self.atlas_client, self.get_atlas_id_token)
+        self.list_atlas_orders = ListAtlasOrdersUseCase(db, clock, self.atlas_client, self.get_atlas_id_token)
+        self.get_atlas_order = GetAtlasOrderUseCase(db, clock, self.atlas_client, self.get_atlas_id_token)
+        self.get_atlas_order_ride = GetAtlasOrderRideUseCase(db, clock, self.atlas_client, self.get_atlas_id_token)
+        self.get_atlas_refund_quote = GetAtlasRefundQuoteUseCase(
+            db,
+            clock,
+            self.atlas_client,
+            self.get_atlas_id_token,
+        )
+        self.cancel_atlas_order = CancelAtlasOrderUseCase(db, clock, self.atlas_client, self.get_atlas_id_token)
+        self.cancel_atlas_ticket = CancelAtlasTicketUseCase(db, clock, self.atlas_client, self.get_atlas_id_token)
         self.search_rides = SearchRidesUseCase(db, clock, provider)
         self.clean_search_history = CleanSearchHistoryUseCase(db, clock)
         self.recent_searches = RecentSearchesUseCase(db)

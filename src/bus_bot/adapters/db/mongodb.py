@@ -1,14 +1,15 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
+from contextvars import ContextVar
 from datetime import UTC, date, datetime, time
 from typing import Any
 
 from pymongo import ReturnDocument, UpdateOne
 from pymongo.asynchronous.collection import AsyncCollection
 from pymongo.asynchronous.mongo_client import AsyncMongoClient
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import CollectionInvalid, DuplicateKeyError
 
 from bus_bot.domain.constants import (
     DEFAULT_AUTO_BOOK_TRACK_LIMIT,
@@ -43,6 +44,24 @@ from bus_bot.domain.models import (
 
 Document = dict[str, Any]
 Collection = AsyncCollection[Document]
+
+_COLLECTION_NAMES = (
+    "users",
+    "invite_codes",
+    "access_requests",
+    "banned_users",
+    "notify_subscriptions",
+    "tracked_rides",
+    "search_history",
+    "favorite_routes",
+    "system_state",
+    "feedback_messages",
+    "announcements",
+    "atlas_accounts",
+    "passenger_profiles",
+    "auto_book_orders",
+    "counters",
+)
 
 
 def _dt(value: Any) -> datetime:
@@ -239,8 +258,13 @@ def _auto_book_order(doc: Document) -> AutoBookOrder:
 
 class MongoDatabase:
     def __init__(self, url: str, database_name: str = "bus_bot") -> None:
-        self._client: AsyncMongoClient[Document] = AsyncMongoClient(url, tz_aware=True)
+        self._client: AsyncMongoClient[Document] = AsyncMongoClient(
+            url,
+            tz_aware=True,
+            appname="bus-bot",
+        )
         self._database = self._client[database_name]
+        self._in_transaction: ContextVar[bool] = ContextVar("mongo_in_transaction", default=False)
         self._counters = self._database["counters"]
         self._users = MongoUserRepository(self._database["users"], self)
         self._invites = MongoInviteCodeRepository(self._database["invite_codes"])
@@ -319,7 +343,18 @@ class MongoDatabase:
 
     async def connect(self) -> None:
         await self._client.admin.command("ping")
-        await self._users.collection.create_index("chat_id")
+        existing = set(await self._database.list_collection_names())
+        for name in _COLLECTION_NAMES:
+            if name in existing:
+                continue
+            # Another process may have created the collection concurrently.
+            with suppress(CollectionInvalid):
+                await self._database.create_collection(name)
+
+        await self._users.collection.create_index(
+            [("chat_id", 1), ("updated_at", -1)],
+            name="idx_users_chat_updated",
+        )
         await self._access_requests.collection.create_index(
             "user_id",
             unique=True,
@@ -327,6 +362,10 @@ class MongoDatabase:
             name="uq_access_pending",
         )
         await self._access_requests.collection.create_index([("status", 1), ("created_at", 1)])
+        await self._access_requests.collection.create_index(
+            [("user_id", 1), ("created_at", -1), ("_id", -1)],
+            name="idx_access_user_created",
+        )
         await self._notifications.collection.create_index(
             [("user_id", 1), ("travel_date", 1)],
             unique=True,
@@ -340,19 +379,57 @@ class MongoDatabase:
             partialFilterExpression={"status": "active"},
             name="uq_track_active",
         )
-        await self._tracks.collection.create_index([("status", 1), ("travel_date", 1)])
+        await self._tracks.collection.create_index(
+            [("status", 1), ("travel_date", 1), ("departure_time", 1), ("_id", 1)],
+            name="idx_track_due",
+        )
+        await self._tracks.collection.create_index(
+            [("user_id", 1), ("status", 1), ("travel_date", 1), ("departure_time", 1)],
+            name="idx_track_user_status_date",
+        )
+        await self._tracks.collection.create_index(
+            [("status", 1), ("travel_date", 1), ("city_from", 1), ("city_to", 1), ("departure_time", 1)],
+            name="idx_track_route",
+        )
+        await self._tracks.collection.create_index(
+            [("user_id", 1), ("created_at", -1), ("_id", -1)],
+            name="idx_track_user_created",
+        )
+        await self._tracks.collection.create_index(
+            [("user_id", 1), ("updated_at", -1), ("_id", -1)],
+            name="idx_track_user_updated",
+        )
         await self._search_history.collection.create_index(
             [("user_id", 1), ("travel_date", 1), ("city_from", 1), ("city_to", 1)],
             unique=True,
+        )
+        await self._search_history.collection.create_index(
+            [("user_id", 1), ("last_used_at", -1), ("_id", -1)],
+            name="idx_search_user_last_used",
         )
         await self._favorites.collection.create_index(
             [("user_id", 1), ("city_from", 1), ("city_to", 1)],
             unique=True,
         )
+        await self._favorites.collection.create_index(
+            [("user_id", 1), ("created_at", -1), ("_id", -1)],
+            name="idx_favorites_user_created",
+        )
         await self._feedback.collection.create_index([("status", 1), ("created_at", 1)])
+        await self._feedback.collection.create_index(
+            [("created_at", -1), ("_id", -1)],
+            name="idx_feedback_created",
+        )
         await self._auto_book_orders.collection.create_index([("user_id", 1), ("created_at", 1)])
-        await self._auto_book_orders.collection.create_index("track_id")
+        await self._auto_book_orders.collection.create_index(
+            [("track_id", 1), ("status", 1), ("_id", -1)],
+            name="idx_auto_book_track_status",
+        )
         await self._auto_book_orders.collection.create_index("atlas_order_id", unique=True)
+        await self._invites.collection.create_index(
+            [("used_at", 1), ("revoked_at", 1), ("created_at", 1)],
+            name="idx_invites_available",
+        )
 
     async def drop(self) -> None:
         await self._client.drop_database(self._database.name)
@@ -373,7 +450,17 @@ class MongoDatabase:
 
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[None]:
-        yield
+        if self._in_transaction.get():
+            raise RuntimeError("Nested transactions are not supported")
+        token = self._in_transaction.set(True)
+        try:
+            # bind() makes every PyMongo operation in this task use the session.
+            async with self._client.start_session() as session, session.bind(end_session=False):
+                transaction = await session.start_transaction()
+                async with transaction:
+                    yield
+        finally:
+            self._in_transaction.reset(token)
 
 
 class MongoUserRepository:
@@ -388,6 +475,16 @@ class MongoUserRepository:
     async def get_by_chat_id(self, chat_id: int) -> User | None:
         document = await self.collection.find_one({"chat_id": chat_id}, sort=[("updated_at", -1)])
         return _user(document) if document else None
+
+    async def get_many(self, user_ids: set[int]) -> dict[int, User]:
+        if not user_ids:
+            return {}
+        cursor = self.collection.find({"_id": {"$in": list(user_ids)}})
+        users: dict[int, User] = {}
+        async for document in cursor:
+            user = _user(document)
+            users[user.user_id] = user
+        return users
 
     async def list_all(self) -> list[User]:
         cursor = self.collection.find({}).sort("_id", 1)
@@ -423,11 +520,15 @@ class MongoUserRepository:
             "notify_limit": DEFAULT_NOTIFY_LIMIT,
             "track_limit": DEFAULT_TRACK_LIMIT,
         }
-        await self.collection.update_one({"_id": profile.user_id}, {"$setOnInsert": document}, upsert=True)
-        user = await self.get(profile.user_id)
-        if user is None:
+        stored = await self.collection.find_one_and_update(
+            {"_id": profile.user_id},
+            {"$setOnInsert": document},
+            upsert=True,
+            return_document=ReturnDocument.AFTER,
+        )
+        if stored is None:
             raise RuntimeError("Failed to create user")
-        return user
+        return _user(stored)
 
     async def update_profile(self, profile: TelegramProfile, now: datetime) -> User | None:
         document = await self.collection.find_one_and_update(
@@ -692,10 +793,14 @@ class MongoNotifyRepository:
                 "notified_at": None,
             }
         )
-        subscription = await self.get(subscription_id)
-        if subscription is None:
-            raise RuntimeError("Failed to create notify subscription")
-        return subscription
+        return NotifySubscription(
+            id=subscription_id,
+            user_id=user_id,
+            travel_date=travel_date,
+            status=NotifyStatus.ACTIVE,
+            created_at=now,
+            notified_at=None,
+        )
 
     async def cancel(self, subscription_id: int, user_id: int, now: datetime) -> NotifySubscription | None:
         document = await self.collection.find_one_and_update(
@@ -721,10 +826,11 @@ class MongoNotifyRepository:
         cursor = self.collection.find({"status": "active", "travel_date": {"$lte": horizon.isoformat()}}).sort(
             [("travel_date", 1), ("_id", 1)]
         )
+        subscriptions = [_notify(document) async for document in cursor]
+        users = await self._users.get_many({item.user_id for item in subscriptions})
         result: list[tuple[NotifySubscription, User]] = []
-        async for document in cursor:
-            subscription = _notify(document)
-            user = await self._users.get(subscription.user_id)
+        for subscription in subscriptions:
+            user = users.get(subscription.user_id)
             if user is not None and user.is_active:
                 result.append((subscription, user))
         return result
@@ -757,10 +863,11 @@ class MongoTrackRepository:
         cursor = self.collection.find({"status": "active"}).sort(
             [("travel_date", 1), ("departure_time", 1), ("_id", 1)]
         )
+        tracks = [_track(document) async for document in cursor]
+        users = await self._users.get_many({item.user_id for item in tracks})
         result: list[tuple[TrackedRide, User]] = []
-        async for document in cursor:
-            track = _track(document)
-            user = await self._users.get(track.user_id)
+        for track in tracks:
+            user = users.get(track.user_id)
             if user is not None and user.is_active:
                 result.append((track, user))
         return result
@@ -857,10 +964,23 @@ class MongoTrackRepository:
                 "auto_book": False,
             }
         )
-        track = await self.get(track_id)
-        if track is None:
-            raise RuntimeError("Failed to create tracked ride")
-        return track
+        return TrackedRide(
+            id=track_id,
+            user_id=user_id,
+            travel_date=travel_date,
+            city_from=city_from,
+            city_to=city_to,
+            departure_time=departure_time,
+            status=TrackStatus.ACTIVE,
+            checks_count=0,
+            last_checked_at=None,
+            last_free_seats=None,
+            last_price=None,
+            created_at=now,
+            updated_at=now,
+            found_at=None,
+            auto_book=False,
+        )
 
     async def update_status(
         self,
@@ -891,18 +1011,20 @@ class MongoTrackRepository:
         rows = await self.list_inactive(user_id)
         seen: set[tuple[date, str, str]] = set()
         keep: list[TrackedRide] = []
+        removed_ids: list[int] = []
         for row in rows:
             if row.travel_date < today:
-                await self.delete(row.id)
+                removed_ids.append(row.id)
                 continue
             key = (row.travel_date, row.city_from, row.city_to)
             if key in seen:
-                await self.delete(row.id)
+                removed_ids.append(row.id)
                 continue
             seen.add(key)
             keep.append(row)
-        for row in keep[max_history:]:
-            await self.delete(row.id)
+        removed_ids.extend(row.id for row in keep[max_history:])
+        if removed_ids:
+            await self.collection.delete_many({"_id": {"$in": removed_ids}})
         return keep[:max_history]
 
     async def list_recent_inactive(
@@ -1041,32 +1163,31 @@ class MongoSearchHistoryRepository:
             "city_from": city_from,
             "city_to": city_to,
         }
-        try:
-            await self.collection.insert_one(
-                {
-                    "_id": await self._db.next_id("search_history"),
-                    **key,
-                    "use_count": 1,
-                    "created_at": now,
-                    "last_used_at": now,
-                }
-            )
-        except DuplicateKeyError:
-            await self.collection.update_one(
-                key,
-                {"$inc": {"use_count": 1}, "$set": {"last_used_at": now}},
-            )
-        document = await self.collection.find_one(key)
+        entry_id = await self._db.next_id("search_history")
+        document = await self.collection.find_one_and_update(
+            key,
+            {
+                "$setOnInsert": {"_id": entry_id, "created_at": now},
+                "$inc": {"use_count": 1},
+                "$set": {"last_used_at": now},
+            },
+            upsert=True,
+            return_document=ReturnDocument.AFTER,
+        )
         if document is None:
             raise RuntimeError("Failed to upsert search history")
         return _search(document)
 
     async def cleanup(self, user_id: int, today: date, keep_stored: int) -> None:
         await self.collection.delete_many({"user_id": user_id, "travel_date": {"$lt": today.isoformat()}})
-        rows = await self.list_recent(user_id, 10_000)
-        extra = rows[keep_stored:]
-        if extra:
-            await self.collection.delete_many({"_id": {"$in": [row.id for row in extra]}})
+        cursor = (
+            self.collection.find({"user_id": user_id}, {"_id": 1})
+            .sort([("last_used_at", -1), ("_id", -1)])
+            .skip(keep_stored)
+        )
+        extra_ids = [int(document["_id"]) async for document in cursor]
+        if extra_ids:
+            await self.collection.delete_many({"_id": {"$in": extra_ids}})
 
 
 class MongoFavoriteRepository:
@@ -1091,18 +1212,16 @@ class MongoFavoriteRepository:
         now: datetime,
     ) -> FavoriteRoute:
         key = {"user_id": user_id, "city_from": city_from, "city_to": city_to}
-        try:
-            await self.collection.insert_one(
-                {
-                    "_id": await self._db.next_id("favorite_routes"),
-                    **key,
-                    "label": label,
-                    "created_at": now,
-                }
-            )
-        except DuplicateKeyError:
-            await self.collection.update_one(key, {"$set": {"label": label}})
-        document = await self.collection.find_one(key)
+        favorite_id = await self._db.next_id("favorite_routes")
+        document = await self.collection.find_one_and_update(
+            key,
+            {
+                "$set": {"label": label},
+                "$setOnInsert": {"_id": favorite_id, "created_at": now},
+            },
+            upsert=True,
+            return_document=ReturnDocument.AFTER,
+        )
         if document is None:
             raise RuntimeError("Failed to add favorite route")
         return _favorite(document)
@@ -1112,13 +1231,11 @@ class MongoFavoriteRepository:
         return int(result.deleted_count) > 0
 
     async def exists(self, user_id: int, city_from: str, city_to: str) -> bool:
-        return (
-            await self.collection.count_documents(
-                {"user_id": user_id, "city_from": city_from, "city_to": city_to},
-                limit=1,
-            )
-            > 0
+        document = await self.collection.find_one(
+            {"user_id": user_id, "city_from": city_from, "city_to": city_to},
+            {"_id": 1},
         )
+        return document is not None
 
 
 class MongoSystemStateRepository:
@@ -1162,13 +1279,21 @@ class MongoSystemStateRepository:
         )
 
     async def ensure_defaults(self, now: datetime) -> None:
-        for key in SystemStateKey:
-            value = "0" if key is SystemStateKey.REMINDER_TRACK_EXECUTION_TIME else now.isoformat()
-            await self.collection.update_one(
-                {"_id": key.value},
-                {"$setOnInsert": {"value": value, "updated_at": now}},
-                upsert=True,
-            )
+        await self.collection.bulk_write(
+            [
+                UpdateOne(
+                    {"_id": key.value},
+                    {
+                        "$setOnInsert": {
+                            "value": "0" if key is SystemStateKey.REMINDER_TRACK_EXECUTION_TIME else now.isoformat(),
+                            "updated_at": now,
+                        }
+                    },
+                    upsert=True,
+                )
+                for key in SystemStateKey
+            ]
+        )
 
 
 class MongoFeedbackRepository:
@@ -1275,7 +1400,7 @@ class MongoAtlasAccountRepository:
         refresh_token: str,
         now: datetime,
     ) -> AtlasAccount:
-        await self.collection.update_one(
+        document = await self.collection.find_one_and_update(
             {"_id": user_id},
             {
                 "$set": {
@@ -1289,11 +1414,11 @@ class MongoAtlasAccountRepository:
                 "$setOnInsert": {"created_at": now},
             },
             upsert=True,
+            return_document=ReturnDocument.AFTER,
         )
-        account = await self.get(user_id)
-        if account is None:
+        if document is None:
             raise RuntimeError("Failed to save atlas account")
-        return account
+        return _atlas_account(document)
 
     async def update_tokens(
         self,
@@ -1346,18 +1471,18 @@ class MongoPassengerProfileRepository:
         last_name: str,
         now: datetime,
     ) -> PassengerProfile:
-        await self.collection.update_one(
+        document = await self.collection.find_one_and_update(
             {"_id": user_id},
             {
                 "$set": {"first_name": first_name, "last_name": last_name, "updated_at": now},
                 "$setOnInsert": {"created_at": now},
             },
             upsert=True,
+            return_document=ReturnDocument.AFTER,
         )
-        profile = await self.get(user_id)
-        if profile is None:
+        if document is None:
             raise RuntimeError("Failed to save passenger profile")
-        return profile
+        return _passenger_profile(document)
 
     async def delete(self, user_id: int) -> bool:
         result = await self.collection.delete_one({"_id": user_id})
@@ -1412,10 +1537,26 @@ class MongoAutoBookOrderRepository:
                 "updated_at": now,
             }
         )
-        order = await self.get(order_id)
-        if order is None:
-            raise RuntimeError("Failed to create auto-book order")
-        return order
+        return AutoBookOrder(
+            id=order_id,
+            user_id=user_id,
+            track_id=track_id,
+            atlas_order_id=atlas_order_id,
+            ride_id=ride_id,
+            status=status,
+            city_from=city_from,
+            city_to=city_to,
+            travel_date=travel_date,
+            departure_time=departure_time,
+            passenger_name=passenger_name,
+            pickup_stop=pickup_stop,
+            discharge_stop=discharge_stop,
+            price=price,
+            ticket_number=ticket_number,
+            error=error,
+            created_at=now,
+            updated_at=now,
+        )
 
     async def get(self, order_id: int) -> AutoBookOrder | None:
         document = await self.collection.find_one({"_id": order_id})
@@ -1443,6 +1584,13 @@ class MongoAutoBookOrderRepository:
     async def get_booked_for_track(self, track_id: int) -> AutoBookOrder | None:
         document = await self.collection.find_one(
             {"track_id": track_id, "status": AutoBookOrderStatus.BOOKED.value},
+            sort=[("_id", -1)],
+        )
+        return _auto_book_order(document) if document else None
+
+    async def get_by_atlas_order_id(self, user_id: int, atlas_order_id: str) -> AutoBookOrder | None:
+        document = await self.collection.find_one(
+            {"user_id": user_id, "atlas_order_id": atlas_order_id},
             sort=[("_id", -1)],
         )
         return _auto_book_order(document) if document else None

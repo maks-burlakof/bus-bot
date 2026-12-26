@@ -10,7 +10,14 @@ from bus_bot.use_cases.access import (
     RequestAccessUseCase,
     ResolveAccessRequestUseCase,
 )
-from bus_bot.use_cases.users import BanUserUseCase, IsUserActiveUseCase, StartUserUseCase
+from bus_bot.use_cases.users import (
+    ApproveUserUseCase,
+    BanUserUseCase,
+    DenyUserUseCase,
+    IsUserActiveUseCase,
+    StartUserUseCase,
+    UnbanUserUseCase,
+)
 from tests.fakes import FixedClock, RecordingNotifier, make_profile
 
 
@@ -134,6 +141,45 @@ async def test_resolve_edge_cases(
     await db.users.set_active(admin.user_id, False, clock.now())
     admin_request = await db.access_requests.create(admin.user_id, clock.now())
     assert (await resolve.ban(admin_request.id, 999)).decision is AccessDecision.FORBIDDEN
+    assert (await resolve.ban(admin_request.id, admin.user_id)).decision is AccessDecision.FORBIDDEN
+
+
+async def test_access_resolution_branches(
+    db: SqliteDatabase,
+    clock: FixedClock,
+    notifier: RecordingNotifier,
+) -> None:
+    await _inactive_user(db, clock, user_id=5001)
+    request = (await RequestAccessUseCase(db, clock, notifier)(5001)).request
+    assert request is not None
+    await db.banned_users.add(5001, banned_by=999, now=clock.now())
+    assert (await ResolveAccessRequestUseCase(db, clock).approve(request.id, 999)).decision is (
+        AccessDecision.FORBIDDEN
+    )
+
+    await _inactive_user(db, clock, user_id=5002)
+    pending = (await RequestAccessUseCase(db, clock, notifier)(5002)).request
+    assert pending is not None
+    await db.access_requests.decide(pending.id, AccessRequestStatus.BANNED, 999, clock.now())
+    assert (await RequestAccessUseCase(db, clock, notifier)(5002)).result is AccessRequestResult.BANNED
+    assert (await ResolveAccessRequestUseCase(db, clock).ban(pending.id, 999)).decision is (
+        AccessDecision.ALREADY_DECIDED
+    )
+
+    await _inactive_user(db, clock, user_id=5003)
+    pending = (await RequestAccessUseCase(db, clock, notifier)(5003)).request
+    assert pending is not None
+    banned = await BanUserUseCase(db, clock)(5003, banned_by=999)
+    assert banned is not None and not banned.is_active
+    decided = await db.access_requests.get(pending.id)
+    assert decided is not None and decided.status is AccessRequestStatus.BANNED
+    assert (await ApproveUserUseCase(db, clock)(5003)) is None
+    assert (await DenyUserUseCase(db, clock)(5003)) is None
+    assert (await UnbanUserUseCase(db, clock)(5003)) is not None
+    assert (await UnbanUserUseCase(db, clock)(5003)) is None
+    assert (await ApproveUserUseCase(db, clock)(424242)) is None
+    assert (await DenyUserUseCase(db, clock)(424242)) is None
+    assert (await DenyUserUseCase(db, clock, admin_chat_id=999999)(999999)) is None
 
 
 async def test_admin_is_always_active_and_cannot_be_banned(

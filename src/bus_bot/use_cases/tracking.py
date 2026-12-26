@@ -207,23 +207,24 @@ class TestTrackUseCase:
             for ride in rides:
                 if ride.free_seats == 0:
                     continue
-                track = await self._db.tracks.create(
-                    user_id,
-                    travel_date,
-                    city_from,
-                    city_to,
-                    ride.departure_time,
-                    self._clock.now(),
-                )
-                if auto_book:
-                    updated = await self._db.tracks.set_auto_book(
-                        track.id,
+                async with self._db.transaction():
+                    track = await self._db.tracks.create(
                         user_id,
-                        True,
+                        travel_date,
+                        city_from,
+                        city_to,
+                        ride.departure_time,
                         self._clock.now(),
                     )
-                    if updated is not None:
-                        track = updated
+                    if auto_book:
+                        updated = await self._db.tracks.set_auto_book(
+                            track.id,
+                            user_id,
+                            True,
+                            self._clock.now(),
+                        )
+                        if updated is not None:
+                            track = updated
                 return TestTrackOutcome(
                     track=track,
                     ride=ride,

@@ -14,6 +14,7 @@ from bus_bot.drivers.telegram.routers import (
     notify,
     search,
     start,
+    tickets,
     track,
 )
 
@@ -28,6 +29,7 @@ def build_root_router() -> Router:
     root.include_router(notify.router)
     root.include_router(track.router)
     root.include_router(search.router)
+    root.include_router(tickets.router)
     root.include_router(admin.router)
     root.include_router(autobook.router)
     root.include_router(confirm.router)

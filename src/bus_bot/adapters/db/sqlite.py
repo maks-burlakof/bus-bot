@@ -1530,3 +1530,11 @@ class SqliteAutoBookOrderRepository:
             (track_id,),
         )
         return _auto_book_order_from_row(row) if row else None
+
+    async def get_by_atlas_order_id(self, user_id: int, atlas_order_id: str) -> AutoBookOrder | None:
+        row = await self._db.fetch_one(
+            f"SELECT {_AUTO_BOOK_ORDER_COLUMNS} FROM auto_book_orders "
+            "WHERE user_id = ? AND atlas_order_id = ? ORDER BY id DESC LIMIT 1",
+            (user_id, atlas_order_id),
+        )
+        return _auto_book_order_from_row(row) if row else None

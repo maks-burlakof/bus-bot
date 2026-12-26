@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     admin_chat_id: int = Field(validation_alias=AliasChoices("ADMIN_CHAT_ID", "ADMIN_ID"))
     database_path: Path = Path("data/users.db")
     log_file: Path | None = None
-    db_backend: Literal["sqlite", "mongodb"] = "sqlite"
+    db_backend: Literal["sqlite", "mongodb"] = "mongodb"
     mongodb_url: str = "mongodb://localhost:27017"
     mongodb_database: str = "bus_bot"
     routeby_base_url: str = "https://atlasbus.by"

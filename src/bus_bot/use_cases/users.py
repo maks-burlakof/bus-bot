@@ -6,7 +6,7 @@ from bus_bot.domain.constants import (
     MAX_NOTIFY_LIMIT,
     MAX_TRACK_LIMIT,
 )
-from bus_bot.domain.models import AccessRequestStatus, TelegramProfile, User, UserRole
+from bus_bot.domain.models import AccessRequestStatus, TelegramProfile, TrackedRide, User, UserRole
 from bus_bot.ports.clock import Clock
 from bus_bot.ports.database import Database
 
@@ -50,12 +50,13 @@ class StartUserUseCase:
                 is_active=is_admin,
             )
             return StartOutcome(StartResult.NEW, user)
-        updated = await self._db.users.update_profile(profile, now) or user
-        if is_admin or updated.role is UserRole.ADMIN:
-            activated = await self._db.users.set_active(profile.user_id, True, now)
-            updated = activated or updated
-        await self._db.users.touch(profile.user_id, now)
-        return StartOutcome(StartResult.EXISTING, updated)
+        async with self._db.transaction():
+            updated = await self._db.users.update_profile(profile, now) or user
+            if is_admin or updated.role is UserRole.ADMIN:
+                activated = await self._db.users.set_active(profile.user_id, True, now)
+                updated = activated or updated
+            await self._db.users.touch(profile.user_id, now)
+            return StartOutcome(StartResult.EXISTING, updated)
 
 
 class GetUserUseCase:
@@ -87,27 +88,27 @@ class SetAutoBookSettingsUseCase:
         if not 0 <= limit <= MAX_AUTO_BOOK_TRACK_LIMIT:
             raise ValueError("auto-book track limit out of range")
         now = self._clock.now()
-        updated = await self._db.users.set_auto_book(
-            user_id,
-            enabled=enabled,
-            limit=limit,
-            now=now,
-        )
-        if updated is None:
-            return None
-        tracks = [track for track in await self._db.tracks.list_active(user_id) if track.auto_book]
-        if not enabled:
-            to_disable = tracks
-        else:
-            ordered = sorted(tracks, key=lambda track: track.id)
-            keep = {track.id for track in ordered[:limit]}
-            to_disable = [track for track in tracks if track.id not in keep]
-        for track in to_disable:
-            await self._db.tracks.set_auto_book(track.id, user_id, False, now)
-        return AutoBookSettingsOutcome(
-            user=updated,
-            disabled_track_ids=tuple(track.id for track in to_disable),
-        )
+        async with self._db.transaction():
+            updated = await self._db.users.set_auto_book(
+                user_id,
+                enabled=enabled,
+                limit=limit,
+                now=now,
+            )
+            if updated is None:
+                return None
+            tracks = [track for track in await self._db.tracks.list_active(user_id) if track.auto_book]
+            to_disable: list[TrackedRide] = []
+            if enabled:
+                ordered = sorted(tracks, key=lambda track: track.id)
+                keep = {track.id for track in ordered[:limit]}
+                to_disable = [track for track in tracks if track.id not in keep]
+                for track in to_disable:
+                    await self._db.tracks.set_auto_book(track.id, user_id, False, now)
+            return AutoBookSettingsOutcome(
+                user=updated,
+                disabled_track_ids=tuple(track.id for track in to_disable),
+            )
 
 
 class IsUserActiveUseCase:
@@ -232,22 +233,23 @@ class BanUserUseCase:
         self._admin_chat_id = admin_chat_id
 
     async def __call__(self, user_id: int, *, banned_by: int | None = None) -> User | None:
-        user = await self._db.users.get(user_id)
-        if user is None:
-            return None
-        if user.role is UserRole.ADMIN or user_id == self._admin_chat_id:
-            return None
-        now = self._clock.now()
-        pending = await self._db.access_requests.get_pending(user_id)
-        if pending is not None:
-            await self._db.access_requests.decide(
-                pending.id,
-                AccessRequestStatus.BANNED,
-                banned_by,
-                now,
-            )
-        await self._db.banned_users.add(user_id, banned_by=banned_by, now=now)
-        return await self._db.users.set_active(user_id, False, now)
+        async with self._db.transaction():
+            user = await self._db.users.get(user_id)
+            if user is None:
+                return None
+            if user.role is UserRole.ADMIN or user_id == self._admin_chat_id:
+                return None
+            now = self._clock.now()
+            pending = await self._db.access_requests.get_pending(user_id)
+            if pending is not None:
+                await self._db.access_requests.decide(
+                    pending.id,
+                    AccessRequestStatus.BANNED,
+                    banned_by,
+                    now,
+                )
+            await self._db.banned_users.add(user_id, banned_by=banned_by, now=now)
+            return await self._db.users.set_active(user_id, False, now)
 
 
 class UnbanUserUseCase:
@@ -256,14 +258,15 @@ class UnbanUserUseCase:
         self._clock = clock
 
     async def __call__(self, user_id: int) -> User | None:
-        user = await self._db.users.get(user_id)
-        if user is None:
-            return None
-        if await self._db.banned_users.get(user_id) is None:
-            return None
-        now = self._clock.now()
-        await self._db.banned_users.remove(user_id)
-        return await self._db.users.set_active(user_id, True, now) or user
+        async with self._db.transaction():
+            user = await self._db.users.get(user_id)
+            if user is None:
+                return None
+            if await self._db.banned_users.get(user_id) is None:
+                return None
+            now = self._clock.now()
+            await self._db.banned_users.remove(user_id)
+            return await self._db.users.set_active(user_id, True, now) or user
 
 
 class ApproveUserUseCase:
@@ -272,21 +275,22 @@ class ApproveUserUseCase:
         self._clock = clock
 
     async def __call__(self, user_id: int, *, admin_id: int | None = None) -> User | None:
-        user = await self._db.users.get(user_id)
-        if user is None:
-            return None
-        if await self._db.banned_users.get(user_id) is not None:
-            return None
-        now = self._clock.now()
-        pending = await self._db.access_requests.get_pending(user_id)
-        if pending is not None:
-            await self._db.access_requests.decide(
-                pending.id,
-                AccessRequestStatus.APPROVED,
-                admin_id,
-                now,
-            )
-        return await self._db.users.set_active(user_id, True, now) or user
+        async with self._db.transaction():
+            user = await self._db.users.get(user_id)
+            if user is None:
+                return None
+            if await self._db.banned_users.get(user_id) is not None:
+                return None
+            now = self._clock.now()
+            pending = await self._db.access_requests.get_pending(user_id)
+            if pending is not None:
+                await self._db.access_requests.decide(
+                    pending.id,
+                    AccessRequestStatus.APPROVED,
+                    admin_id,
+                    now,
+                )
+            return await self._db.users.set_active(user_id, True, now) or user
 
 
 class DenyUserUseCase:
@@ -302,23 +306,24 @@ class DenyUserUseCase:
         self._admin_chat_id = admin_chat_id
 
     async def __call__(self, user_id: int, *, admin_id: int | None = None) -> User | None:
-        user = await self._db.users.get(user_id)
-        if user is None:
-            return None
-        if user.role is UserRole.ADMIN or user_id == self._admin_chat_id:
-            return None
-        if await self._db.banned_users.get(user_id) is not None:
-            return None
-        now = self._clock.now()
-        pending = await self._db.access_requests.get_pending(user_id)
-        if pending is not None:
-            await self._db.access_requests.decide(
-                pending.id,
-                AccessRequestStatus.REJECTED,
-                admin_id,
-                now,
-            )
-        return await self._db.users.set_active(user_id, False, now)
+        async with self._db.transaction():
+            user = await self._db.users.get(user_id)
+            if user is None:
+                return None
+            if user.role is UserRole.ADMIN or user_id == self._admin_chat_id:
+                return None
+            if await self._db.banned_users.get(user_id) is not None:
+                return None
+            now = self._clock.now()
+            pending = await self._db.access_requests.get_pending(user_id)
+            if pending is not None:
+                await self._db.access_requests.decide(
+                    pending.id,
+                    AccessRequestStatus.REJECTED,
+                    admin_id,
+                    now,
+                )
+            return await self._db.users.set_active(user_id, False, now)
 
 
 @dataclass(frozen=True, slots=True)

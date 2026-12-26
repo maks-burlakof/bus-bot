@@ -97,25 +97,26 @@ class ResolveAccessRequestUseCase:
         self._clock = clock
 
     async def approve(self, request_id: int, admin_id: int) -> AccessDecisionOutcome:
-        request = await self._prepare(request_id, admin_id)
-        if isinstance(request, AccessDecisionOutcome):
-            return request
-        now = self._clock.now()
-        user = await self._db.users.get(request.user_id)
-        if user is None:
-            return AccessDecisionOutcome(AccessDecision.NOT_FOUND, request)
-        if await self._db.banned_users.get(request.user_id) is not None:
-            return AccessDecisionOutcome(AccessDecision.FORBIDDEN, request, user)
-        updated = await self._db.access_requests.decide(
-            request.id,
-            AccessRequestStatus.APPROVED,
-            admin_id,
-            now,
-        )
-        if updated is None:
-            return AccessDecisionOutcome(AccessDecision.ALREADY_DECIDED, request, user)
-        activated = await self._db.users.set_active(request.user_id, True, now)
-        return AccessDecisionOutcome(AccessDecision.APPROVED, updated, activated or user)
+        async with self._db.transaction():
+            request = await self._prepare(request_id, admin_id)
+            if isinstance(request, AccessDecisionOutcome):
+                return request
+            now = self._clock.now()
+            user = await self._db.users.get(request.user_id)
+            if user is None:
+                return AccessDecisionOutcome(AccessDecision.NOT_FOUND, request)
+            if await self._db.banned_users.get(request.user_id) is not None:
+                return AccessDecisionOutcome(AccessDecision.FORBIDDEN, request, user)
+            updated = await self._db.access_requests.decide(
+                request.id,
+                AccessRequestStatus.APPROVED,
+                admin_id,
+                now,
+            )
+            if updated is None:
+                return AccessDecisionOutcome(AccessDecision.ALREADY_DECIDED, request, user)
+            activated = await self._db.users.set_active(request.user_id, True, now)
+            return AccessDecisionOutcome(AccessDecision.APPROVED, updated, activated or user)
 
     async def reject(self, request_id: int, admin_id: int) -> AccessDecisionOutcome:
         request = await self._prepare(request_id, admin_id)
@@ -132,26 +133,27 @@ class ResolveAccessRequestUseCase:
         return AccessDecisionOutcome(AccessDecision.REJECTED, updated)
 
     async def ban(self, request_id: int, admin_id: int) -> AccessDecisionOutcome:
-        request = await self._prepare(request_id, admin_id)
-        if isinstance(request, AccessDecisionOutcome):
-            return request
-        user = await self._db.users.get(request.user_id)
-        if user is None:
-            return AccessDecisionOutcome(AccessDecision.NOT_FOUND, request)
-        if user.role is UserRole.ADMIN or user.user_id == admin_id:
-            return AccessDecisionOutcome(AccessDecision.FORBIDDEN, request, user)
-        now = self._clock.now()
-        updated = await self._db.access_requests.decide(
-            request.id,
-            AccessRequestStatus.BANNED,
-            admin_id,
-            now,
-        )
-        if updated is None:
-            return AccessDecisionOutcome(AccessDecision.ALREADY_DECIDED, request, user)
-        await self._db.banned_users.add(user.user_id, banned_by=admin_id, now=now)
-        blocked = await self._db.users.set_active(user.user_id, False, now)
-        return AccessDecisionOutcome(AccessDecision.BANNED, updated, blocked or user)
+        async with self._db.transaction():
+            request = await self._prepare(request_id, admin_id)
+            if isinstance(request, AccessDecisionOutcome):
+                return request
+            user = await self._db.users.get(request.user_id)
+            if user is None:
+                return AccessDecisionOutcome(AccessDecision.NOT_FOUND, request)
+            if user.role is UserRole.ADMIN or user.user_id == admin_id:
+                return AccessDecisionOutcome(AccessDecision.FORBIDDEN, request, user)
+            now = self._clock.now()
+            updated = await self._db.access_requests.decide(
+                request.id,
+                AccessRequestStatus.BANNED,
+                admin_id,
+                now,
+            )
+            if updated is None:
+                return AccessDecisionOutcome(AccessDecision.ALREADY_DECIDED, request, user)
+            await self._db.banned_users.add(user.user_id, banned_by=admin_id, now=now)
+            blocked = await self._db.users.set_active(user.user_id, False, now)
+            return AccessDecisionOutcome(AccessDecision.BANNED, updated, blocked or user)
 
     async def _prepare(self, request_id: int, admin_id: int) -> AccessRequest | AccessDecisionOutcome:
         request = await self._db.access_requests.get(request_id)

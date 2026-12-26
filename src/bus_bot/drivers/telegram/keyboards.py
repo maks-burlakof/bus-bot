@@ -30,6 +30,9 @@ from bus_bot.drivers.telegram.callbacks import (
     LogsCB,
     MenuCB,
     NotifyCB,
+    TicketsListCB,
+    TicketsOrderCB,
+    TicketsTicketCB,
     TimeCB,
     TrackCB,
 )
@@ -38,12 +41,14 @@ from bus_bot.drivers.telegram.formatters import (
     format_calendar_month,
     format_date_short,
     format_free_seats,
+    format_order_button_label,
 )
-from bus_bot.ports.atlas import SavedPassenger
+from bus_bot.ports.atlas import AtlasOrder, SavedPassenger
 from bus_bot.use_cases.users import AdminUserSummary
 
 MAIN_MENU_BUTTON = "🏠 Меню"
 AUTOBOOK_BUTTON = "🤖 Автобронирование"
+TICKETS_BUTTON = "🎫 Мои билеты"
 ACCESS_REQUEST_BUTTON = "🙋 Я кореш, запросить доступ"
 ACCESS_CODE_BUTTON = "🔑 Ввести пригласительный код"
 ACCESS_FEEDBACK_BUTTON = "✍️ Написать админу"
@@ -91,14 +96,15 @@ def main_menu_keyboard(is_admin: bool, auto_book_enabled: bool = False) -> Inlin
     builder.button(text="🔎 Найти рейс", callback_data=MenuCB(action="search"))
     builder.button(text="⭐ Избранное", callback_data=MenuCB(action="favorites"))
     if auto_book_enabled:
+        builder.button(text=TICKETS_BUTTON, callback_data=MenuCB(action="tickets"))
         builder.button(text=AUTOBOOK_BUTTON, callback_data=MenuCB(action="autobook"))
     builder.button(text="⚙️ Ещё", callback_data=MenuCB(action="more"))
     if is_admin:
         builder.button(text="🛠 Админ", callback_data=MenuCB(action="admin"))
     if auto_book_enabled and is_admin:
-        builder.adjust(2, 2, 2, 1)
+        builder.adjust(2, 2, 2, 1, 1)
     elif auto_book_enabled:
-        builder.adjust(2, 2, 2)
+        builder.adjust(2, 2, 2, 1)
     elif is_admin:
         builder.adjust(2, 2, 1, 1)
     else:
@@ -373,23 +379,29 @@ def notify_keyboard(subscriptions: list[NotifySubscription]) -> InlineKeyboardMa
     return builder.as_markup()
 
 
-def track_keyboard(views: list[TrackedRideView]) -> InlineKeyboardMarkup:
+def track_keyboard(views: list[TrackedRideView], *, auto_book_enabled: bool = True) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     for view in views:
-        builder.row(
+        buttons = [
             InlineKeyboardButton(
                 text=f"🔄 {format_date_short(view.ride.travel_date)} {view.ride.departure_time.strftime('%H:%M')}",
                 callback_data=TrackCB(action="check", track_id=view.ride.id).pack(),
-            ),
-            InlineKeyboardButton(
-                text="🤖✅" if view.ride.auto_book else "🤖",
-                callback_data=TrackCB(action="autobook", track_id=view.ride.id).pack(),
-            ),
+            )
+        ]
+        if auto_book_enabled:
+            buttons.append(
+                InlineKeyboardButton(
+                    text="🤖✅" if view.ride.auto_book else "🤖",
+                    callback_data=TrackCB(action="autobook", track_id=view.ride.id).pack(),
+                )
+            )
+        buttons.append(
             InlineKeyboardButton(
                 text="❌",
                 callback_data=TrackCB(action="delete", track_id=view.ride.id).pack(),
-            ),
+            )
         )
+        builder.row(*buttons)
     builder.row(
         InlineKeyboardButton(
             text="➕ Добавить",
@@ -563,6 +575,192 @@ def auto_book_success_keyboard(order_id: int, order_url: str) -> InlineKeyboardM
             text="❌ Отменить бронь",
             callback_data=AutoBookOrderCB(action="cancel", order_id=order_id).pack(),
         ),
+    )
+    return builder.as_markup()
+
+
+def tickets_list_keyboard(
+    orders: Sequence[AtlasOrder],
+    *,
+    kind: str,
+    offset: int,
+    next_offset: int | None,
+) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    kind_code = "u" if kind == "upcoming" else "h"
+    for order in orders:
+        builder.row(
+            InlineKeyboardButton(
+                text=format_order_button_label(order),
+                callback_data=TicketsOrderCB(action="v", order_id=order.order_id).pack(),
+            )
+        )
+    if next_offset is not None:
+        builder.row(
+            InlineKeyboardButton(
+                text="⬇️ Показать ещё",
+                callback_data=TicketsListCB(action="more", kind=kind_code, offset=next_offset).pack(),
+            )
+        )
+    builder.row(
+        InlineKeyboardButton(
+            text="📜 История" if kind == "upcoming" else "⏭ Предстоящие",
+            callback_data=TicketsListCB(
+                action="open",
+                kind="h" if kind == "upcoming" else "u",
+                offset=0,
+            ).pack(),
+        ),
+        InlineKeyboardButton(
+            text="🔄 Обновить",
+            callback_data=TicketsListCB(action="refresh", kind=kind_code, offset=offset).pack(),
+        ),
+    )
+    builder.row(
+        InlineKeyboardButton(
+            text="← Назад",
+            callback_data=MenuCB(action="menu").pack(),
+        )
+    )
+    return builder.as_markup()
+
+
+def tickets_order_keyboard(
+    order: AtlasOrder,
+    *,
+    order_url: str,
+    can_cancel_order: bool,
+    cancellable_ticket_ids: Sequence[str] = (),
+) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    if order_url:
+        builder.row(InlineKeyboardButton(text="🚌 Открыть заказ", url=order_url))
+    ticket_buttons = [
+        InlineKeyboardButton(
+            text=("🎫 Открыть билет" if len(order.tickets) == 1 else f"🎫 Билет {index}"),
+            url=ticket.url or "",
+        )
+        for index, ticket in enumerate(order.tickets, start=1)
+        if ticket.url
+    ]
+    for start in range(0, len(ticket_buttons), 2):
+        builder.row(*ticket_buttons[start : start + 2])
+    builder.row(
+        InlineKeyboardButton(
+            text="🚏 О рейсе",
+            callback_data=TicketsOrderCB(action="r", order_id=order.order_id).pack(),
+        ),
+        InlineKeyboardButton(
+            text="🔄 Обновить",
+            callback_data=TicketsOrderCB(action="rf", order_id=order.order_id).pack(),
+        ),
+    )
+    if can_cancel_order:
+        builder.row(
+            InlineKeyboardButton(
+                text="❌ Отменить бронь",
+                callback_data=TicketsOrderCB(action="c", order_id=order.order_id).pack(),
+            )
+        )
+    elif cancellable_ticket_ids:
+        for index, ticket in enumerate(order.tickets, start=1):
+            if ticket.id in cancellable_ticket_ids:
+                builder.row(
+                    InlineKeyboardButton(
+                        text=f"❌ Отменить билет {index}",
+                        callback_data=TicketsTicketCB(
+                            action="c",
+                            order_id=order.order_id,
+                            ticket_id=ticket.id,
+                        ).pack(),
+                    )
+                )
+    builder.row(
+        InlineKeyboardButton(
+            text="← Назад",
+            callback_data=TicketsListCB(action="back").pack(),
+        )
+    )
+    return builder.as_markup()
+
+
+def tickets_ride_keyboard(order_id: str) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(
+            text="← Назад к заказу",
+            callback_data=TicketsOrderCB(action="v", order_id=order_id).pack(),
+        )
+    )
+    return builder.as_markup()
+
+
+def tickets_confirm_keyboard(order_id: str, *, ticket_id: str | None = None) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    if ticket_id is None:
+        confirm_data = TicketsOrderCB(action="y", order_id=order_id).pack()
+    else:
+        confirm_data = TicketsTicketCB(action="y", order_id=order_id, ticket_id=ticket_id).pack()
+    builder.row(
+        InlineKeyboardButton(
+            text="✅ Да, отменить",
+            callback_data=confirm_data,
+        ),
+        InlineKeyboardButton(
+            text="← Назад",
+            callback_data=TicketsOrderCB(action="v", order_id=order_id).pack(),
+        ),
+    )
+    return builder.as_markup()
+
+
+def tickets_expired_keyboard() -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(
+            text="🔄 Войти заново",
+            callback_data=AtlasCB(action="relink_tickets").pack(),
+        )
+    )
+    builder.row(
+        InlineKeyboardButton(
+            text="← Назад",
+            callback_data=MenuCB(action="menu").pack(),
+        )
+    )
+    return builder.as_markup()
+
+
+def tickets_no_account_keyboard() -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(
+            text="🔗 Привязать аккаунт",
+            callback_data=AtlasCB(action="link_tickets").pack(),
+        )
+    )
+    builder.row(
+        InlineKeyboardButton(
+            text="← Назад",
+            callback_data=MenuCB(action="menu").pack(),
+        )
+    )
+    return builder.as_markup()
+
+
+def tickets_error_keyboard(*, kind_code: str = "u", offset: int = 0) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(
+            text="🔄 Повторить",
+            callback_data=TicketsListCB(action="refresh", kind=kind_code, offset=offset).pack(),
+        )
+    )
+    builder.row(
+        InlineKeyboardButton(
+            text="← Назад",
+            callback_data=MenuCB(action="menu").pack(),
+        )
     )
     return builder.as_markup()
 

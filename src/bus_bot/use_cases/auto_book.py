@@ -26,6 +26,7 @@ from bus_bot.domain.models import (
     PassengerProfile,
     Ride,
     TrackedRide,
+    TrackStatus,
     User,
 )
 from bus_bot.domain.phone import phone_digits
@@ -39,6 +40,7 @@ from bus_bot.ports.atlas import (
 from bus_bot.ports.clock import Clock
 from bus_bot.ports.database import Database
 from bus_bot.use_cases.atlas_auth import ExpireAtlasAccountUseCase, GetAtlasIdTokenUseCase
+from bus_bot.use_cases.orders import is_order_cancellable
 
 logger = structlog.get_logger(__name__)
 
@@ -140,36 +142,37 @@ class SetTrackAutoBookUseCase:
 
     async def __call__(self, user_id: int, track_id: int, enabled: bool) -> AutoBookToggleOutcome:
         now = self._clock.now()
-        track = await self._db.tracks.get_active(track_id, user_id)
-        if track is None:
-            return AutoBookToggleOutcome(AutoBookToggleResult.NOT_FOUND)
-        if not enabled:
-            if not track.auto_book:
-                return AutoBookToggleOutcome(AutoBookToggleResult.ALREADY_DISABLED, track)
-            updated = await self._db.tracks.set_auto_book(track_id, user_id, False, now)
-            return AutoBookToggleOutcome(AutoBookToggleResult.DISABLED, updated or track)
-        user = await self._db.users.get(user_id)
-        if user is None:
-            return AutoBookToggleOutcome(AutoBookToggleResult.NOT_FOUND)
-        if not user.auto_book_enabled:
-            return AutoBookToggleOutcome(AutoBookToggleResult.NOT_ALLOWED, track)
-        if track.auto_book:
-            return AutoBookToggleOutcome(AutoBookToggleResult.ALREADY_ENABLED, track)
-        active = await self._db.tracks.count_active_auto_book(user_id)
-        if active >= user.auto_book_track_limit:
-            return AutoBookToggleOutcome(
-                AutoBookToggleResult.LIMIT_EXCEEDED,
-                track,
-                user.auto_book_track_limit,
-            )
-        account = await self._db.atlas_accounts.get(user_id)
-        if account is None or account.status is not AtlasAccountStatus.ACTIVE:
-            return AutoBookToggleOutcome(AutoBookToggleResult.NEEDS_ACCOUNT, track)
-        profile = await self._db.passenger_profiles.get(user_id)
-        if profile is None:
-            return AutoBookToggleOutcome(AutoBookToggleResult.NEEDS_PROFILE, track)
-        updated = await self._db.tracks.set_auto_book(track_id, user_id, True, now)
-        return AutoBookToggleOutcome(AutoBookToggleResult.ENABLED, updated or track)
+        async with self._db.transaction():
+            track = await self._db.tracks.get_active(track_id, user_id)
+            if track is None:
+                return AutoBookToggleOutcome(AutoBookToggleResult.NOT_FOUND)
+            if not enabled:
+                if not track.auto_book:
+                    return AutoBookToggleOutcome(AutoBookToggleResult.ALREADY_DISABLED, track)
+                updated = await self._db.tracks.set_auto_book(track_id, user_id, False, now)
+                return AutoBookToggleOutcome(AutoBookToggleResult.DISABLED, updated or track)
+            user = await self._db.users.get(user_id)
+            if user is None:
+                return AutoBookToggleOutcome(AutoBookToggleResult.NOT_FOUND)
+            if not user.auto_book_enabled:
+                return AutoBookToggleOutcome(AutoBookToggleResult.NOT_ALLOWED, track)
+            if track.auto_book:
+                return AutoBookToggleOutcome(AutoBookToggleResult.ALREADY_ENABLED, track)
+            active = await self._db.tracks.count_active_auto_book(user_id)
+            if active >= user.auto_book_track_limit:
+                return AutoBookToggleOutcome(
+                    AutoBookToggleResult.LIMIT_EXCEEDED,
+                    track,
+                    user.auto_book_track_limit,
+                )
+            account = await self._db.atlas_accounts.get(user_id)
+            if account is None or account.status is not AtlasAccountStatus.ACTIVE:
+                return AutoBookToggleOutcome(AutoBookToggleResult.NEEDS_ACCOUNT, track)
+            profile = await self._db.passenger_profiles.get(user_id)
+            if profile is None:
+                return AutoBookToggleOutcome(AutoBookToggleResult.NEEDS_PROFILE, track)
+            updated = await self._db.tracks.set_auto_book(track_id, user_id, True, now)
+            return AutoBookToggleOutcome(AutoBookToggleResult.ENABLED, updated or track)
 
 
 class AutoBookTicketUseCase:
@@ -310,31 +313,33 @@ class AutoBookTicketUseCase:
                 await self._client.confirm_order(id_token, order_id, "cash")
                 await self._client.mark_waiting_confirmation(id_token, order_id)
                 summary = await self._client.get_order_summary(id_token, order_id)
+                now = self._clock.now()
+                async with self._db.transaction():
+                    order = await self._db.auto_book_orders.create(
+                        user.user_id,
+                        track_id=track.id,
+                        atlas_order_id=order_id,
+                        ride_id=ride.ride_id,
+                        status=AutoBookOrderStatus.BOOKED,
+                        city_from=track.city_from,
+                        city_to=track.city_to,
+                        travel_date=track.travel_date,
+                        departure_time=track.departure_time,
+                        passenger_name=f"{first_name} {last_name}",
+                        pickup_stop=pickup.name,
+                        discharge_stop=discharge.name,
+                        price=summary.price if summary.price is not None else info.price,
+                        ticket_number=summary.ticket_number,
+                        error=None,
+                        now=now,
+                    )
+                    await self._db.tracks.update_status(track.id, TrackStatus.BOOKED, now)
             except Exception:
                 try:
                     await self._client.cancel_order(id_token, order_id)
                 except Exception:
                     logger.warning("autobook.cleanup_failed", user_id=user.user_id, order_id=order_id)
                 raise
-            now = self._clock.now()
-            order = await self._db.auto_book_orders.create(
-                user.user_id,
-                track_id=track.id,
-                atlas_order_id=order_id,
-                ride_id=ride.ride_id,
-                status=AutoBookOrderStatus.BOOKED,
-                city_from=track.city_from,
-                city_to=track.city_to,
-                travel_date=track.travel_date,
-                departure_time=track.departure_time,
-                passenger_name=f"{first_name} {last_name}",
-                pickup_stop=pickup.name,
-                discharge_stop=discharge.name,
-                price=summary.price if summary.price is not None else info.price,
-                ticket_number=summary.ticket_number,
-                error=None,
-                now=now,
-            )
             if passenger_created:
                 logger.info(
                     "autobook.passenger_created",
@@ -386,10 +391,16 @@ class CancelAutoBookOrderUseCase:
         order = await self._db.auto_book_orders.get(order_id)
         if order is None or order.user_id != user_id:
             return CancelAutoBookOutcome(CancelAutoBookResult.NOT_FOUND)
+        user = await self._db.users.get(user_id)
+        if user is None or not user.auto_book_enabled:
+            raise AutoBookNotAllowedError("Автобронирование отключено администратором")
         if order.status is not AutoBookOrderStatus.BOOKED:
             return CancelAutoBookOutcome(CancelAutoBookResult.NOT_BOOKED, order)
         try:
             id_token = await self._get_id_token(user_id)
+            remote = await self._client.get_order(id_token, order.atlas_order_id)
+            if not is_order_cancellable(remote):
+                raise AutoBookError("Отмена этого заказа доступна на сайте")
             await self._client.cancel_order(id_token, order.atlas_order_id)
         except AtlasSessionExpiredError:
             await ExpireAtlasAccountUseCase(self._db, self._clock)(user_id)
