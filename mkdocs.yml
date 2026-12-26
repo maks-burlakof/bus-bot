@@ -1,5 +1,6 @@
 site_name: Bus Bot
 site_description: Developer and operator documentation for the Bus Bot Telegram application.
+site_url: https://maks-burlakof.github.io/bus-bot/
 repo_url: https://github.com/maks-burlakof/bus-bot
 edit_uri: edit/main/docs/
 
