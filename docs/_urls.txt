@@ -3,6 +3,10 @@
 /#quick-start-docker-compose
 /#result
 /#steps
+/adr/0001-automated-production-deployment/
+/adr/0001-automated-production-deployment/#automated-production-deployment-from-github-releases
+/adr/0001-automated-production-deployment/#consequences
+/adr/0001-automated-production-deployment/#considered-options
 /auto-book/
 /auto-book/#admin-test
 /auto-book/#atlas-account
@@ -45,9 +49,13 @@
 /guides/configure-the-bot/#configure-the-bot
 /guides/configure-the-bot/#steps
 /guides/deploy-and-upgrade/
+/guides/deploy-and-upgrade/#configure-github
 /guides/deploy-and-upgrade/#deploy-and-upgrade
+/guides/deploy-and-upgrade/#failure-scenarios
 /guides/deploy-and-upgrade/#first-deployment
+/guides/deploy-and-upgrade/#prepare-the-host
 /guides/deploy-and-upgrade/#rollback
+/guides/deploy-and-upgrade/#run-the-first-rollout
 /guides/deploy-and-upgrade/#upgrade
 /guides/live-smoke-test/
 /guides/live-smoke-test/#check
@@ -96,6 +104,7 @@
 /learn/architecture/#architecture
 /learn/architecture/#layers
 /learn/architecture/#ports-and-adapters
+/learn/architecture/#production-deployment
 /learn/architecture/#scheduler
 /learn/logging/
 /learn/logging/#log-file
@@ -215,8 +224,11 @@
 /reference/glossary/#my-tickets
 /reference/glossary/#notify-subscription
 /reference/glossary/#passenger-profile
+/reference/glossary/#production-deployment
+/reference/glossary/#release
 /reference/glossary/#ride
 /reference/glossary/#ride-provider
+/reference/glossary/#rollback
 /reference/glossary/#saved-atlas-passenger
 /reference/glossary/#scheduler
 /reference/glossary/#search-history

@@ -23,7 +23,7 @@ jobs:
       tag: ${{ steps.version.outputs.tag }}
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
       - name: Ensure release runs from main
@@ -60,14 +60,14 @@ jobs:
     runs-on: ubuntu-latest
     environment: release
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
         with:
           version: "0.13.13"
           python-version: "3.15"
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - name: Bump version
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
@@ -168,3 +168,19 @@ jobs:
             -t "ghcr.io/${repo}:${TAG}" \
             -t "ghcr.io/${repo}:latest" \
             "ghcr.io/${repo}:sha-${MERGE_SHA}"
+      - name: Trigger production deployment
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          # Releases created with GITHUB_TOKEN do not emit release events, so
+          # dispatch the Deploy workflow explicitly on the new release tag.
+          for attempt in 1 2 3; do
+            if gh workflow run deploy.yml --ref "${TAG}" -f "tag=${TAG}"; then
+              exit 0
+            fi
+            echo "Deploy dispatch failed (attempt ${attempt}); retrying..." >&2
+            sleep 5
+          done
+          echo "Failed to trigger deploy.yml for ${TAG}" >&2
+          exit 1

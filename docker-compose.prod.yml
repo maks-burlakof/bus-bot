@@ -1,0 +1,26 @@
+name: bus-bot-prod
+
+services:
+  bot:
+    image: ${IMAGE_REPOSITORY:-ghcr.io/maks-burlakof/bus-bot}:${IMAGE_TAG:?IMAGE_TAG is required}
+    container_name: bus-bot-prod
+    env_file:
+      - .env
+    environment:
+      ENVIRONMENT: production
+      DB_BACKEND: mongodb
+      DATABASE_PATH: /data/users.db
+      TZ: Europe/Minsk
+    volumes:
+      - bus-bot-data:/data
+    restart: unless-stopped
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  bus-bot-data:
+    name: bus-bot-prod-data

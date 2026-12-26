@@ -79,6 +79,22 @@ process with a fresh `python -m bus_bot` process; a shutdown request stops the
 loop cleanly. [Logging](logging.md) describes the records written during all of
 these steps.
 
+## Production deployment
+
+Production runs one container on a Debian VPS next to other projects. A
+**Release** is a version `vX.Y` published by the Release workflow with an
+annotated tag, a GitHub Release, and a GHCR image. A **Production deployment**
+rolls one Release out to the VPS: the Deploy workflow renders runtime
+configuration from GitHub Repository Secrets and Variables, pulls the release
+image by tag, replaces the Compose service, and checks the Docker healthcheck,
+the `bot.connected` and `scheduler.started` startup events, and a stability
+window. A failed rollout is a **Rollback**: the previous image and configuration
+are restored and the GitHub Deployment in the `production` environment is marked
+failed. Rollback does not restore database data. Old bus-bot images are removed
+from the host after a successful deployment; older images remain in GHCR for
+manual redeployment. The operator steps and failure scenarios are in
+[Deploy and upgrade](../guides/deploy-and-upgrade.md).
+
 ## Scheduler
 
 `ReminderScheduler` in `src/bus_bot/drivers/scheduler/runner.py` runs two jobs in
