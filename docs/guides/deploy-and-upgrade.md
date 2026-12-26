@@ -92,6 +92,11 @@ restored only for the duration of a failed rollout.
 
 ### Run the first rollout
 
+Before the first rollout, allow the VPS public IP address in MongoDB Atlas
+**Security → Network Access → IP Access List** for the cluster used by
+[MONGODB_URL](../reference/configuration.md#mongodb_url). Without the allowlist
+entry, the cluster rejects TLS handshakes with `tlsv1 alert internal error`.
+
 Merge the deploy pipeline to `main`, then run the **Release** workflow on `main`
 to publish the first release that contains `docker-compose.prod.yml` and
 `scripts/deploy-production.sh`. Releases published before the deploy workflow
