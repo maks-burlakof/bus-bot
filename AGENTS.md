@@ -15,3 +15,13 @@ Rules:
 # graphify
 - **graphify** (`.claude/skills/graphify/SKILL.md`) - any input to knowledge graph. Trigger: `/graphify`
 When the user types `/graphify`, use the installed graphify skill or instructions before doing anything else.
+
+## Documentation
+
+Feature documentation lives in `docs/` (for example `docs/auto-book.md`) and is the source of truth for how a feature works.
+
+Rules:
+- Whenever you change a feature's behaviour, API calls, data model, configuration, error handling, or known pitfalls, update the matching document in `docs/` in the same change.
+- Before finishing a task, check whether any document in `docs/` describes the changed logic and update it; never leave documentation contradicting the code.
+- When adding a documented feature, add or extend its file in `docs/` and link it from `README.md`.
+- When adding or renaming a domain term defined in `GLOSSARY.md`, update the glossary and every document that uses the term.

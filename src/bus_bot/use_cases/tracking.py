@@ -184,6 +184,9 @@ class TestTrackOutcome:
     travel_date: date
 
 
+TEST_TRACK_SEARCH_DAYS = 30
+
+
 class TestTrackUseCase:
     def __init__(self, db: Database, clock: Clock, provider: RideProvider) -> None:
         self._db = db
@@ -194,7 +197,7 @@ class TestTrackUseCase:
         city_from = "Витебск"
         city_to = "Минск"
         today = self._clock.today()
-        for offset in range(5):
+        for offset in range(TEST_TRACK_SEARCH_DAYS):
             travel_date = today + timedelta(days=offset)
             if await self._db.tracks.find_any(user_id, travel_date, city_from, city_to) is not None:
                 continue
