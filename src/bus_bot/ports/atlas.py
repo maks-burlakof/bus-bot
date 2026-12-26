@@ -78,6 +78,12 @@ class AtlasOrderSummary:
     status: str
 
 
+@dataclass(frozen=True, slots=True)
+class AtlasOrderVerification:
+    status: str
+    booking_failed: bool
+
+
 class AtlasClient(Protocol):
     async def get_auth_provider(self, phone: str) -> str: ...
 
@@ -105,6 +111,8 @@ class AtlasClient(Protocol):
     async def create_order(self, id_token: str, request: AtlasOrderRequest) -> str: ...
 
     async def confirm_order(self, id_token: str, order_id: str, payment_type: str = "cash") -> None: ...
+
+    async def verify_order(self, id_token: str, order_id: str) -> AtlasOrderVerification: ...
 
     async def mark_waiting_confirmation(self, id_token: str, order_id: str) -> None: ...
 

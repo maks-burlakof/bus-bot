@@ -194,6 +194,20 @@ class AutoBookTicketUseCase:
         deadline = time.monotonic() + self._order_ready_timeout
         started = time.monotonic()
         while True:
+            verification = await self._client.verify_order(id_token, order_id)
+            if verification.booking_failed or verification.status in {
+                "booking-refused",
+                "booking-failed",
+                "error",
+                "cancelled",
+                "expired",
+            }:
+                logger.warning(
+                    "autobook.booking_failed",
+                    order_id=order_id,
+                    status=verification.status,
+                )
+                raise AutoBookError("Atlasbus не смог оформить бронирование")
             summary = await self._client.get_order_summary(id_token, order_id)
             if summary.ticket_number is not None:
                 logger.info(

@@ -9,6 +9,7 @@ from bus_bot.domain.models import AutoBookOrder, Ride, TelegramProfile, TrackedR
 from bus_bot.ports.atlas import (
     AtlasOrderRequest,
     AtlasOrderSummary,
+    AtlasOrderVerification,
     AtlasRideBookingInfo,
     AtlasStop,
     AtlasTokens,
@@ -212,8 +213,11 @@ class FakeAtlasClient:
     order_id: str = "atlas-order-1"
     order_summary: AtlasOrderSummary | None = None
     order_summary_responses: list[AtlasOrderSummary] = field(default_factory=list)
+    verification: AtlasOrderVerification | None = None
+    verification_responses: list[AtlasOrderVerification] = field(default_factory=list)
     request_code_error: Exception | None = None
     verify_error: Exception | None = None
+    verify_order_error: Exception | None = None
     refresh_error: Exception | None = None
     booking_error: Exception | None = None
     create_error: Exception | None = None
@@ -225,6 +229,7 @@ class FakeAtlasClient:
     verified: list[tuple[str, str]] = field(default_factory=list)
     order_requests: list[AtlasOrderRequest] = field(default_factory=list)
     confirmed_orders: list[str] = field(default_factory=list)
+    verified_orders: list[str] = field(default_factory=list)
     canceled_orders: list[str] = field(default_factory=list)
 
     async def get_auth_provider(self, phone: str) -> str:
@@ -303,6 +308,17 @@ class FakeAtlasClient:
         if self.confirm_error is not None:
             raise self.confirm_error
         self.confirmed_orders.append(order_id)
+
+    async def verify_order(self, id_token: str, order_id: str) -> AtlasOrderVerification:
+        self.calls.append("verify_order")
+        self.verified_orders.append(order_id)
+        if self.verify_order_error is not None:
+            raise self.verify_order_error
+        if self.verification_responses:
+            return self.verification_responses.pop(0)
+        if self.verification is not None:
+            return self.verification
+        return AtlasOrderVerification(status="booked", booking_failed=False)
 
     async def mark_waiting_confirmation(self, id_token: str, order_id: str) -> None:
         self.calls.append("mark_waiting_confirmation")
