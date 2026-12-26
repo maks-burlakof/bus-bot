@@ -164,6 +164,7 @@ async def _show_passenger_input(
     user_id: int,
     pending_track_id: int | None = None,
     header: str | None = None,
+    return_to: str | None = None,
 ) -> None:
     load_failed = False
     saved_passengers: list[SavedPassenger] = []
@@ -188,7 +189,7 @@ async def _show_passenger_input(
     await screen.show(text, reply_markup=keyboard, parse_mode="HTML")
     await state.clear()
     await state.set_state(PassengerProfileStates.waiting_name)
-    await state.update_data(pending_track_id=pending_track_id)
+    await state.update_data(pending_track_id=pending_track_id, return_to=return_to)
     await remember_screen(state, screen)
 
 
@@ -200,9 +201,18 @@ async def _finish_passenger_profile(
     profile: PassengerProfile,
     pending_track_id: int | None,
 ) -> None:
+    data = await state.get_data()
+    return_to = data.get("return_to")
     await state.clear()
     if pending_track_id is not None:
-        await _enable_pending_track(screen, container, state, user_id, pending_track_id)
+        await _enable_pending_track(
+            screen,
+            container,
+            state,
+            user_id,
+            pending_track_id,
+            return_to=return_to if isinstance(return_to, str) else None,
+        )
         return
     saved = container.catalog.dynamic("autobook_passenger_saved")(
         escape(profile.first_name),
@@ -284,10 +294,18 @@ async def _enable_pending_track(
     state: FSMContext,
     user_id: int,
     track_id: int,
+    *,
+    return_to: str | None = None,
 ) -> None:
     outcome = await container.set_track_auto_book(user_id, track_id, True)
     if outcome.result is AutoBookToggleResult.NEEDS_ACCOUNT:
-        await _show_phone_input(screen, container, state, pending_track_id=track_id)
+        await _show_phone_input(
+            screen,
+            container,
+            state,
+            pending_track_id=track_id,
+            return_to=return_to,
+        )
         return
     if outcome.result is AutoBookToggleResult.NEEDS_PROFILE:
         await _show_passenger_input(
@@ -296,6 +314,7 @@ async def _enable_pending_track(
             state,
             user_id=user_id,
             pending_track_id=track_id,
+            return_to=return_to,
         )
         return
     notice = _toggle_message(outcome, container)
@@ -328,7 +347,14 @@ async def _after_auth_success(
         await show_tickets_screen(screen, container, state, user_id=user_id, kind="upcoming", offset=0)
         return
     if pending_track_id is not None:
-        await _enable_pending_track(screen, container, state, user_id, pending_track_id)
+        await _enable_pending_track(
+            screen,
+            container,
+            state,
+            user_id,
+            pending_track_id,
+            return_to=return_to,
+        )
         return
     overview = await container.autobook_overview(user_id)
     if overview is not None and overview.profile is None:
@@ -379,7 +405,14 @@ async def handle_track_autobook(
         return
     if outcome.result is AutoBookToggleResult.NEEDS_ACCOUNT:
         await callback.answer()
-        await _show_phone_input(screen, container, state, pending_track_id=track_id)
+        await _show_phone_input(
+            screen,
+            container,
+            state,
+            pending_track_id=track_id,
+            header=container.catalog.get("autobook_intro"),
+            return_to="track",
+        )
         return
     if outcome.result is AutoBookToggleResult.NEEDS_PROFILE:
         await callback.answer()
@@ -389,6 +422,8 @@ async def handle_track_autobook(
             state,
             user_id=user_id,
             pending_track_id=track_id,
+            header=container.catalog.get("autobook_intro"),
+            return_to="track",
         )
         return
     if outcome.result in {AutoBookToggleResult.ENABLED, AutoBookToggleResult.ALREADY_ENABLED}:
@@ -540,7 +575,11 @@ async def atlas_callback(
         return_to = data.get("return_to")
         await state.clear()
         await callback.answer(container.catalog.get("autobook_setup_cancelled"))
-        if return_to == "tickets":
+        if return_to == "track":
+            from bus_bot.drivers.telegram.routers.track import show_track
+
+            await show_track(callback, container)
+        elif return_to == "tickets":
             from bus_bot.drivers.telegram.routers.tickets import show_tickets
 
             await show_tickets(callback, container, state, kind="upcoming", offset=0)
@@ -569,17 +608,22 @@ async def phone_handler(message: Message, state: FSMContext, container: Containe
         )
         return
     screen = await screen_from_state(message, container, state)
+    data = await state.get_data()
+    pending = data.get("pending_track_id")
+    return_to = data.get("return_to")
     if (message.text or "").strip() == "/cancel":
         await state.clear()
+        if return_to == "track":
+            from bus_bot.drivers.telegram.routers.track import show_track
+
+            await show_track(message, container)
+            return
         await screen.show(
             container.catalog.get("autobook_cancelled"),
             reply_markup=back_keyboard("menu"),
             parse_mode=None,
         )
         return
-    data = await state.get_data()
-    pending = data.get("pending_track_id")
-    return_to = data.get("return_to")
     phone = normalize_belarus_phone(message.text or "")
     if phone is None:
         await show_state_screen(
@@ -618,18 +662,23 @@ async def code_handler(message: Message, state: FSMContext, container: Container
         return
     text = (message.text or "").strip()
     screen = await screen_from_state(message, container, state)
+    data = await state.get_data()
+    phone = str(data.get("phone") or "")
+    pending = data.get("pending_track_id")
+    return_to = data.get("return_to")
     if text == "/cancel":
         await state.clear()
+        if return_to == "track":
+            from bus_bot.drivers.telegram.routers.track import show_track
+
+            await show_track(message, container)
+            return
         await screen.show(
             container.catalog.get("autobook_cancelled"),
             reply_markup=back_keyboard("menu"),
             parse_mode=None,
         )
         return
-    data = await state.get_data()
-    phone = str(data.get("phone") or "")
-    pending = data.get("pending_track_id")
-    return_to = data.get("return_to")
     if text.lower() == "/resend":
         await _show_code_prompt(
             screen,
@@ -718,16 +767,22 @@ async def passenger_name_handler(message: Message, state: FSMContext, container:
         return
     text = (message.text or "").strip()
     screen = await screen_from_state(message, container, state)
+    data = await state.get_data()
+    pending = data.get("pending_track_id")
+    return_to = data.get("return_to")
     if text == "/cancel":
         await state.clear()
+        if return_to == "track":
+            from bus_bot.drivers.telegram.routers.track import show_track
+
+            await show_track(message, container)
+            return
         await screen.show(
             container.catalog.get("autobook_cancelled"),
             reply_markup=back_keyboard("menu"),
             parse_mode=None,
         )
         return
-    data = await state.get_data()
-    pending = data.get("pending_track_id")
     parts = text.split()
     if len(parts) < 2:
         await show_state_screen(

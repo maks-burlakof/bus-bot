@@ -557,6 +557,72 @@ async def test_track_flow(bot_user, bot_chat, app_container: Container) -> None:
     assert updated is not None and updated.status.value == "cancelled"
 
 
+async def test_track_flow_with_autobook_enabled_does_not_require_account(
+    bot_user,
+    bot_chat,
+    app_container: Container,
+) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    await app_container.db.users.set_auto_book(
+        bot_user.user.id,
+        enabled=True,
+        limit=3,
+        now=app_container.clock.now(),
+    )
+    await bot_user.send("/track")
+    await bot_user.click(CalendarCB(flow="track", action="day", year=2026, month=12, day=10).pack())
+    await bot_user.click(
+        CityCB(
+            flow="track",
+            action="set",
+            date="2026-12-10",
+            from_id="-",
+            to_id="-",
+            city_id="c620127",
+            side="from",
+        ).pack()
+    )
+    await bot_user.click(
+        CityCB(
+            flow="track",
+            action="set",
+            date="2026-12-10",
+            from_id="c620127",
+            to_id="-",
+            city_id="c625144",
+            side="to",
+        ).pack()
+    )
+    await bot_user.click(
+        CityCB(
+            flow="track",
+            action="submit",
+            date="2026-12-10",
+            from_id="c620127",
+            to_id="c625144",
+        ).pack()
+    )
+    await bot_user.click(
+        TimeCB(
+            flow="track",
+            date="2026-12-10",
+            from_id="c620127",
+            to_id="c625144",
+            time="0430",
+            free_seats=0,
+        ).pack()
+    )
+    assert not any("Шаг 1 из 2" in text for text in _texts(bot_chat))
+    tracks = await app_container.db.tracks.list_active(bot_user.user.id)
+    assert len(tracks) == 1
+    assert not tracks[0].auto_book
+    assert any("Твои маршрутки" in text for text in _texts(bot_chat))
+    track_message = bot_chat.messages[-1]
+    assert track_message.reply_markup is not None
+    track_buttons = [button.text for row in track_message.reply_markup.inline_keyboard for button in row]
+    assert "🤖" in track_buttons
+
+
 async def test_notify_delete_flow(bot_user, bot_chat, app_container: Container) -> None:
     await _seed_user(app_container, bot_user, bot_chat)
     await bot_user.send("/notify")
@@ -1653,7 +1719,17 @@ async def test_autobook_track_toggle_pending_setup(
     )
     await bot_user.send("/track")
     await bot_user.click(TrackCB(action="autobook", track_id=track.id).pack())
-    assert any("Шаг 1 из 2" in text for text in _texts(bot_chat))
+    assert any("Бот сам забронирует билет" in text and "Шаг 1 из 2" in text for text in _texts(bot_chat))
+    setup_message = bot_chat.messages[-1]
+    assert setup_message.reply_markup is not None
+    setup_buttons = [button.text for row in setup_message.reply_markup.inline_keyboard for button in row]
+    assert "❌ Отмена" in setup_buttons
+    await bot_user.click(AtlasCB(action="cancel").pack())
+    assert any("Твои маршрутки" in text for text in _texts(bot_chat))
+    cancelled = await app_container.db.tracks.get(track.id)
+    assert cancelled is not None and not cancelled.auto_book
+
+    await bot_user.click(TrackCB(action="autobook", track_id=track.id).pack())
     await bot_user.send("+375291234567")
     await bot_user.send("1234")
     assert any("Шаг 2 из 2" in text for text in _texts(bot_chat))

@@ -60,7 +60,7 @@ async def test_add_track_flow(
     assert duplicate.result is AddTrackResult.ALREADY_TRACKED
 
 
-async def test_add_track_enables_auto_book_by_default(
+async def test_add_track_starts_without_auto_book(
     db: SqliteDatabase,
     clock: FixedClock,
     user: TelegramProfile,
@@ -77,13 +77,10 @@ async def test_add_track_enables_auto_book_by_default(
     travel_date = clock.today() + timedelta(days=5)
     first = await use_case(user.user_id, travel_date, "Витебск", "Минск", time(4, 30), 0)
     assert first.result is AddTrackResult.ADDED
-    assert first.track is not None and first.track.auto_book
+    assert first.track is not None and not first.track.auto_book
     second = await use_case(user.user_id, travel_date, "Витебск", "Минск", time(6, 0), 0)
     assert second.result is AddTrackResult.ADDED
-    assert second.track is not None and second.track.auto_book
-    third = await use_case(user.user_id, travel_date, "Витебск", "Минск", time(7, 0), 0)
-    assert third.result is AddTrackResult.ADDED
-    assert third.track is not None and not third.track.auto_book
+    assert second.track is not None and not second.track.auto_book
 
 
 async def test_add_track_does_not_enable_auto_book_without_active_account(
