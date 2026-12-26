@@ -115,6 +115,10 @@ class RecordingNotifier:
     seats_auto_book: list[bool] = field(default_factory=list)
     auto_book_failures: list[tuple[User, TrackedRide, str]] = field(default_factory=list)
     auto_book_success: list[tuple[User, AutoBookOrder, str]] = field(default_factory=list)
+    auto_book_progress: list[tuple[User, TrackedRide, int]] = field(default_factory=list)
+    auto_book_progress_updates: list[tuple[User, int, TrackedRide, int]] = field(default_factory=list)
+    auto_book_failure_message_ids: list[int | None] = field(default_factory=list)
+    auto_book_success_message_ids: list[int | None] = field(default_factory=list)
     announcements: list[tuple[User, str]] = field(default_factory=list)
     feedback: list[tuple[User, str]] = field(default_factory=list)
     access: list[tuple[User, int]] = field(default_factory=list)
@@ -136,23 +140,48 @@ class RecordingNotifier:
         self.seats_auto_book.append(auto_book)
         return DeliveryResult(ok=True)
 
+    async def send_auto_book_progress(
+        self,
+        user: User,
+        track: TrackedRide,
+        elapsed_seconds: int = 0,
+    ) -> DeliveryResult:
+        self.auto_book_progress.append((user, track, elapsed_seconds))
+        return DeliveryResult(ok=True, message_id=len(self.auto_book_progress))
+
+    async def update_auto_book_progress(
+        self,
+        user: User,
+        message_id: int,
+        track: TrackedRide,
+        elapsed_seconds: int,
+    ) -> DeliveryResult:
+        self.auto_book_progress_updates.append((user, message_id, track, elapsed_seconds))
+        return DeliveryResult(ok=True, message_id=message_id)
+
     async def send_auto_book_failure(
         self,
         user: User,
         track: TrackedRide,
         error: str,
+        *,
+        message_id: int | None = None,
     ) -> DeliveryResult:
         self.auto_book_failures.append((user, track, error))
-        return DeliveryResult(ok=True)
+        self.auto_book_failure_message_ids.append(message_id)
+        return DeliveryResult(ok=True, message_id=message_id)
 
     async def send_auto_book_success(
         self,
         user: User,
         order: AutoBookOrder,
         order_url: str,
+        *,
+        message_id: int | None = None,
     ) -> DeliveryResult:
         self.auto_book_success.append((user, order, order_url))
-        return DeliveryResult(ok=True)
+        self.auto_book_success_message_ids.append(message_id)
+        return DeliveryResult(ok=True, message_id=message_id)
 
     async def send_announcement(self, user: User, text: str) -> DeliveryResult:
         self.announcements.append((user, text))

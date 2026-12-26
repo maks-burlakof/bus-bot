@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     track_interval_seconds: int = 60
     autobook_order_ready_timeout_seconds: float = 300.0
     autobook_order_ready_poll_interval_seconds: float = 5.0
+    autobook_progress_interval_seconds: float = 15.0
 
     @property
     def fallback_urls(self) -> tuple[str, ...]:

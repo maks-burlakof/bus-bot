@@ -9,6 +9,7 @@ from bus_bot.domain.models import AutoBookOrder, TrackedRide, User
 class DeliveryResult:
     ok: bool
     error: str | None = None
+    message_id: int | None = None
 
 
 class Notifier(Protocol):
@@ -23,11 +24,28 @@ class Notifier(Protocol):
         auto_book: bool = False,
     ) -> DeliveryResult: ...
 
+    async def send_auto_book_progress(
+        self,
+        user: User,
+        track: TrackedRide,
+        elapsed_seconds: int = 0,
+    ) -> DeliveryResult: ...
+
+    async def update_auto_book_progress(
+        self,
+        user: User,
+        message_id: int,
+        track: TrackedRide,
+        elapsed_seconds: int,
+    ) -> DeliveryResult: ...
+
     async def send_auto_book_failure(
         self,
         user: User,
         track: TrackedRide,
         error: str,
+        *,
+        message_id: int | None = None,
     ) -> DeliveryResult: ...
 
     async def send_auto_book_success(
@@ -35,6 +53,8 @@ class Notifier(Protocol):
         user: User,
         order: AutoBookOrder,
         order_url: str,
+        *,
+        message_id: int | None = None,
     ) -> DeliveryResult: ...
 
     async def send_announcement(self, user: User, text: str) -> DeliveryResult: ...

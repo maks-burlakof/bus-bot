@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import random
 from collections.abc import AsyncIterator
@@ -24,7 +25,14 @@ from bus_bot.bootstrap import Container
 from bus_bot.config.settings import Settings
 from bus_bot.domain.constants import DEFAULT_NOTIFY_LIMIT, MAX_FEEDBACK_LENGTH
 from bus_bot.domain.errors import AtlasAuthError
-from bus_bot.domain.models import AtlasAccountStatus, AutoBookOrderStatus, TelegramProfile, TrackStatus, UserRole
+from bus_bot.domain.models import (
+    AtlasAccountStatus,
+    AutoBookOrder,
+    AutoBookOrderStatus,
+    TelegramProfile,
+    TrackStatus,
+    UserRole,
+)
 from bus_bot.drivers.telegram.callbacks import (
     AccessCB,
     AccessMenuCB,
@@ -71,7 +79,7 @@ from bus_bot.drivers.telegram.routers import (
 )
 from bus_bot.drivers.telegram.texts import MessageCatalog
 from bus_bot.ports.atlas import AtlasUser, SavedPassenger
-from tests.fakes import FakeAtlasClient, FakeRideProvider, FixedClock, make_profile, make_ride
+from tests.fakes import FakeAtlasClient, FakeRideProvider, FixedClock, RecordingNotifier, make_profile, make_ride
 
 
 @pytest.fixture
@@ -1750,6 +1758,49 @@ async def test_track_job_autobook_failure(
     assert any("Автобронирование включено" in text for text in texts)
     assert any("Не удалось автоматически забронировать" in text for text in texts)
     assert any("boom" in text for text in texts)
+
+
+async def test_autobook_progress_updates_while_booking(
+    bot_user,
+    bot_chat,
+    app_container: Container,
+) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    await _prepare_autobook(app_container, bot_user.user.id)
+    app_container.provider.rides[0] = replace(
+        app_container.provider.rides[0],
+        free_seats=2,
+        ride_id="ride-1",
+        operator_id="652",
+    )
+    track = await app_container.db.tracks.create(
+        bot_user.user.id,
+        app_container.clock.today() + timedelta(days=1),
+        "Витебск",
+        "Минск",
+        time(4, 30),
+        app_container.clock.now(),
+    )
+    await app_container.db.tracks.set_auto_book(track.id, bot_user.user.id, True, app_container.clock.now())
+    recording = RecordingNotifier()
+    app_container.notifier = recording
+    app_container.settings = app_container.settings.model_copy(update={"autobook_progress_interval_seconds": 0.02})
+    original = app_container.auto_book_ticket
+
+    async def slow_auto_book(*args: object, **kwargs: object) -> AutoBookOrder:
+        await asyncio.sleep(0.15)
+        return await original(*args, **kwargs)
+
+    app_container.auto_book_ticket = slow_auto_book
+    await app_container.run_track_job()
+
+    assert recording.auto_book_progress
+    assert recording.auto_book_progress[0][2] == 0
+    assert len(recording.auto_book_progress_updates) >= 1
+    assert recording.auto_book_success
+    assert recording.auto_book_success_message_ids == [1]
+    updated = await app_container.db.tracks.get(track.id)
+    assert updated is not None and updated.status is TrackStatus.BOOKED
 
 
 async def test_favorites_screen_has_bold_header_and_no_route_list(

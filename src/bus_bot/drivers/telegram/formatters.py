@@ -148,6 +148,34 @@ def format_auto_book_failure(track: TrackedRide, error: str) -> str:
     )
 
 
+def format_wait_duration(seconds: int) -> str:
+    total = max(seconds, 0)
+    minutes, secs = divmod(total, 60)
+    if minutes >= 60:
+        hours, minutes = divmod(minutes, 60)
+        return f"{hours} ч {minutes} мин"
+    if minutes:
+        return f"{minutes} мин {secs} сек"
+    return f"{secs} сек"
+
+
+def format_auto_book_progress(track: TrackedRide, elapsed_seconds: int = 0) -> str:
+    lines = [
+        "⏳ <b>Бронирую билет…</b>",
+        f"📆 {format_date_long(track.travel_date)} в {track.departure_time.strftime('%H:%M')}",
+        f"🚌 {escape(track.city_from)} → {escape(track.city_to)}",
+        "",
+        "Atlasbus подтверждает заказ — это может занять несколько минут. Бот не завис, просто ждёт ответа.",
+    ]
+    if elapsed_seconds <= 0:
+        lines.append("⏱ Начал только что")
+    else:
+        lines.append(f"⏱ Прошло: {format_wait_duration(elapsed_seconds)}")
+    if elapsed_seconds >= 120:
+        lines.append("⏳ Atlasbus отвечает дольше обычного — продолжаю ждать.")
+    return "\n".join(lines)
+
+
 def format_notify_notification(travel_date: date) -> str:
     return f"🔔 *Появились маршрутки!* \n📆 {format_date_long(travel_date)}\nНе забудь заказать!"
 
