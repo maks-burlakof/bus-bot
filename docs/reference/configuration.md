@@ -67,7 +67,7 @@ a replica set; Atlas provides one. Learn:
 - **Type:** string
 - **Default:** `bus_bot`
 
-MongoDB database name used when `DB_BACKEND=mongodb`. Use `bus_bot_dev` for
+MongoDB database name used when `DB_BACKEND=mongodb`. Use `bus-bot-dev` for
 local development and `bus_bot` for production. Learn:
 [Ports and adapters](../learn/architecture.md#ports-and-adapters).
 

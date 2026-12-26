@@ -1,5 +1,12 @@
 name: bus_bot_dev
 
+networks:
+  default:
+    driver: bridge
+    driver_opts:
+      # Smaller MTU avoids stalled TLS handshakes to Atlas through a VPN.
+      com.docker.network.driver.mtu: "1400"
+
 services:
   bot:
     build:
@@ -13,7 +20,7 @@ services:
     environment:
       ENVIRONMENT: development
       DB_BACKEND: mongodb
-      MONGODB_DATABASE: bus_bot_dev
+      MONGODB_DATABASE: bus-bot-dev
       DATABASE_PATH: /data/users.db
       TZ: Europe/Minsk
     volumes:
