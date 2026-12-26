@@ -16,8 +16,9 @@ and manual dispatches:
 - `build` — builds the Docker image; on `main` it pushes
   `ghcr.io/maks-burlakof/bus-bot:sha-<full-sha>` and `:main`.
 
-Superseded pull-request runs are cancelled. Dependabot groups uv and GitHub
-Actions updates into weekly `chore:` pull requests labelled `dependencies`;
+Superseded pull-request runs are cancelled. Dependabot groups uv, Docker, and
+GitHub Actions updates into weekly `chore:` pull requests labelled
+`dependencies`;
 GitHub Actions references are pinned to commit SHAs. `CODEOWNERS` requests
 review from `@maks-burlakof`. Pull requests merge with rebase, never merge
 commits.
