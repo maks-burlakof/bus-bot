@@ -1,0 +1,430 @@
+name: Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to deploy (empty = latest published release)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+  deployments: write
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+env:
+  PYTHONUTF8: "1"
+
+jobs:
+  deploy:
+    name: Deploy to production
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Resolve release tag
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-}"
+          if [ -z "$tag" ]; then
+            tag=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq '.tag_name')
+          fi
+          if ! printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+(\.[0-9]+)?$'; then
+            echo "Invalid release tag: ${tag}" >&2
+            exit 1
+          fi
+          release=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}")
+          printf '%s\n' "$release" | jq -e '.draft == false and .prerelease == false' >/dev/null
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: ${tag}"
+
+      - name: Start GitHub deployment
+        id: deployment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          payload=$(jq -n --arg ref "$TAG" --arg desc "Deploy release $TAG" \
+            '{ref: $ref, environment: "production", description: $desc, auto_merge: false, required_contexts: []}')
+          deployment_id=$(printf '%s' "$payload" | gh api -X POST "repos/${GITHUB_REPOSITORY}/deployments" --input - --jq .id)
+          test -n "$deployment_id"
+          echo "id=${deployment_id}" >> "$GITHUB_OUTPUT"
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/deployments/${deployment_id}/statuses" \
+            -f state=in_progress \
+            -f description="Deploying $TAG" \
+            -f log_url="$RUN_URL" >/dev/null
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ steps.release.outputs.tag }}
+          persist-credentials: false
+
+      - name: Prepare SSH credentials
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [ -z "${DEPLOY_SSH_KEY:-}" ]; then
+            echo "DEPLOY_SSH_KEY secret is not set" >&2
+            exit 1
+          fi
+          if [ -z "${DEPLOY_KNOWN_HOSTS:-}" ]; then
+            echo "DEPLOY_KNOWN_HOSTS secret is not set" >&2
+            exit 1
+          fi
+          ssh_dir="$RUNNER_TEMP/ssh"
+          mkdir -p "$ssh_dir"
+          chmod 700 "$ssh_dir"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$ssh_dir/id_deploy"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          chmod 600 "$ssh_dir/id_deploy" "$ssh_dir/known_hosts"
+
+      - name: Render production environment
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
+          MONGODB_URL: ${{ secrets.MONGODB_URL }}
+          ATLAS_TOKEN_KEY: ${{ secrets.ATLAS_TOKEN_KEY }}
+          VAR_LOG_FILE: ${{ vars.LOG_FILE }}
+          VAR_MONGODB_DATABASE: ${{ vars.MONGODB_DATABASE }}
+          VAR_ROUTEBY_BASE_URL: ${{ vars.ROUTEBY_BASE_URL }}
+          VAR_ROUTEBY_FALLBACK_URLS: ${{ vars.ROUTEBY_FALLBACK_URLS }}
+          VAR_ATLAS_BASE_URL: ${{ vars.ATLAS_BASE_URL }}
+          VAR_ATLAS_FIREBASE_API_KEY: ${{ vars.ATLAS_FIREBASE_API_KEY }}
+          VAR_ATLAS_APP_VERSION: ${{ vars.ATLAS_APP_VERSION }}
+          VAR_LOG_LEVEL: ${{ vars.LOG_LEVEL }}
+          VAR_TIMEZONE: ${{ vars.TIMEZONE }}
+          VAR_NOTIFY_CHECK_FROM: ${{ vars.NOTIFY_CHECK_FROM }}
+          VAR_NOTIFY_CHECK_TO: ${{ vars.NOTIFY_CHECK_TO }}
+          VAR_SCHEDULER_ENABLED: ${{ vars.SCHEDULER_ENABLED }}
+          VAR_AUTO_MIGRATE: ${{ vars.AUTO_MIGRATE }}
+          VAR_REQUEST_TIMEOUT_SECONDS: ${{ vars.REQUEST_TIMEOUT_SECONDS }}
+          VAR_NOTIFY_HOUR: ${{ vars.NOTIFY_HOUR }}
+          VAR_NOTIFY_MINUTE: ${{ vars.NOTIFY_MINUTE }}
+          VAR_TRACK_INTERVAL_SECONDS: ${{ vars.TRACK_INTERVAL_SECONDS }}
+          VAR_AUTOBOOK_ORDER_READY_TIMEOUT_SECONDS: ${{ vars.AUTOBOOK_ORDER_READY_TIMEOUT_SECONDS }}
+          VAR_AUTOBOOK_ORDER_READY_POLL_INTERVAL_SECONDS: ${{ vars.AUTOBOOK_ORDER_READY_POLL_INTERVAL_SECONDS }}
+          VAR_AUTOBOOK_PROGRESS_INTERVAL_SECONDS: ${{ vars.AUTOBOOK_PROGRESS_INTERVAL_SECONDS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          out="$RUNNER_TEMP/deploy.env"
+          : > "$out"
+          append() {
+            local key="$1"
+            local value="${2:-}"
+            if [ -z "$value" ]; then
+              return 0
+            fi
+            case "$value" in
+              *$'\n'*|*$'\r'*)
+                echo "Value for ${key} contains a newline; environment variables must be single-line" >&2
+                exit 1
+                ;;
+            esac
+            printf '%s=%s\n' "$key" "$value" >> "$out"
+          }
+          for name in BOT_TOKEN ADMIN_CHAT_ID MONGODB_URL ATLAS_TOKEN_KEY; do
+            value="${!name:-}"
+            if [ -z "$value" ]; then
+              echo "Required repository secret is not set: ${name}" >&2
+              exit 1
+            fi
+            append "$name" "$value"
+          done
+          for name in LOG_FILE MONGODB_DATABASE ROUTEBY_BASE_URL ROUTEBY_FALLBACK_URLS \
+            ATLAS_BASE_URL ATLAS_FIREBASE_API_KEY ATLAS_APP_VERSION LOG_LEVEL TIMEZONE \
+            NOTIFY_CHECK_FROM NOTIFY_CHECK_TO SCHEDULER_ENABLED AUTO_MIGRATE \
+            REQUEST_TIMEOUT_SECONDS NOTIFY_HOUR NOTIFY_MINUTE TRACK_INTERVAL_SECONDS \
+            AUTOBOOK_ORDER_READY_TIMEOUT_SECONDS AUTOBOOK_ORDER_READY_POLL_INTERVAL_SECONDS \
+            AUTOBOOK_PROGRESS_INTERVAL_SECONDS; do
+            var="VAR_${name}"
+            append "$name" "${!var:-}"
+          done
+          chmod 600 "$out"
+
+      - name: Deploy release to host
+        id: deploy
+        continue-on-error: true
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -Eeuo pipefail
+          result="failed"
+          rollback="unknown"
+          message="deployment failed"
+
+          emit_outputs() {
+            if [ -n "${GITHUB_OUTPUT:-}" ]; then
+              printf 'result=%s\n' "$result" >> "$GITHUB_OUTPUT"
+              printf 'rollback=%s\n' "$rollback" >> "$GITHUB_OUTPUT"
+              printf 'message=%s\n' "$(printf '%s' "$message" | tr '\r\n' '  ')" >> "$GITHUB_OUTPUT"
+            fi
+          }
+          on_exit() {
+            emit_outputs
+          }
+          on_err() {
+            trap - ERR
+            message="workflow step failed at line ${1}"
+            exit 1
+          }
+          trap on_exit EXIT
+          trap 'on_err "$LINENO"' ERR
+
+          if [ -z "${DEPLOY_HOST:-}" ]; then
+            message="DEPLOY_HOST secret is not set"
+            exit 1
+          fi
+          if [ -z "${DEPLOY_USER:-}" ]; then
+            message="DEPLOY_USER variable is not set"
+            exit 1
+          fi
+          port="${DEPLOY_PORT:-22}"
+          if ! printf '%s\n' "$port" | grep -Eq '^[0-9]{1,5}$'; then
+            message="DEPLOY_PORT is invalid"
+            exit 1
+          fi
+          if ! printf '%s\n' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+(\.[0-9]+)?$'; then
+            message="release tag is invalid"
+            exit 1
+          fi
+          image_repository="ghcr.io/${GITHUB_REPOSITORY,,}"
+          ssh_dir="$RUNNER_TEMP/ssh"
+          ssh_opts=(
+            -i "$ssh_dir/id_deploy"
+            -p "$port"
+            -o BatchMode=yes
+            -o StrictHostKeyChecking=yes
+            -o UserKnownHostsFile="$ssh_dir/known_hosts"
+            -o ConnectTimeout=20
+            -o ServerAliveInterval=15
+            -o ServerAliveCountMax=4
+          )
+          remote="${DEPLOY_USER}@${DEPLOY_HOST}"
+          ssh_exec() { ssh "${ssh_opts[@]}" "$remote" "$@"; }
+
+          if [ -n "${DEPLOY_PATH:-}" ]; then
+            deploy_path="$DEPLOY_PATH"
+          else
+            if ! deploy_path=$(ssh_exec 'printf %s "$HOME/bus-bot"'); then
+              message="SSH connection to the host failed"
+              exit 1
+            fi
+          fi
+          if ! printf '%s\n' "$deploy_path" | grep -Eq '^/[A-Za-z0-9._/-]+$'; then
+            message="DEPLOY_PATH must be a simple absolute path"
+            exit 1
+          fi
+
+          run_id="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          remote_run_dir="${deploy_path}/.deploy/runs/${run_id}"
+
+          if ! ssh_exec "mkdir -p '$remote_run_dir' && chmod 700 '$deploy_path/.deploy' '$deploy_path/.deploy/runs' '$remote_run_dir'"; then
+            message="could not prepare the deployment directory on the host"
+            exit 1
+          fi
+          if ! ssh_exec "docker info >/dev/null 2>&1 && docker compose version >/dev/null 2>&1 && command -v flock >/dev/null 2>&1 && command -v setsid >/dev/null 2>&1"; then
+            message="host preflight failed (docker, compose, flock, or setsid is unavailable)"
+            exit 1
+          fi
+          if ! ssh_exec "cat > '$remote_run_dir/docker-compose.prod.yml.new'" < docker-compose.prod.yml; then
+            message="could not upload docker-compose.prod.yml"
+            exit 1
+          fi
+          if ! ssh_exec "cat > '$remote_run_dir/run.sh' && chmod 700 '$remote_run_dir/run.sh'" < scripts/deploy-production.sh; then
+            message="could not upload the deploy script"
+            exit 1
+          fi
+          if ! ssh_exec "umask 077; cat > '$remote_run_dir/env.new'" < "$RUNNER_TEMP/deploy.env"; then
+            message="could not upload the environment file"
+            exit 1
+          fi
+          if ! ssh_exec "bash -s -- '$deploy_path' '$remote_run_dir' '$TAG' '$image_repository'" <<'REMOTE'
+          set -euo pipefail
+          deploy_path="$1"
+          run_dir="$2"
+          tag="$3"
+          image_repository="$4"
+          cd "$deploy_path"
+          rm -f "$run_dir/exit_code" "$run_dir/run.log"
+          setsid env DEPLOY_PATH="$deploy_path" RUN_DIR="$run_dir" IMAGE_TAG="$tag" IMAGE_REPOSITORY="$image_repository" \
+            bash -c 'bash "$RUN_DIR/run.sh" > "$RUN_DIR/run.log" 2>&1; printf "%s\n" "$?" > "$RUN_DIR/exit_code.tmp"; mv "$RUN_DIR/exit_code.tmp" "$RUN_DIR/exit_code"' \
+            </dev/null >/dev/null 2>&1 &
+          REMOTE
+          then
+            message="could not start the deployment script on the host"
+            exit 1
+          fi
+
+          exit_code=""
+          deadline=$((SECONDS + 720))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            if code=$(ssh_exec "cat '$remote_run_dir/exit_code' 2>/dev/null" 2>/dev/null); then
+              exit_code="$code"
+              break
+            fi
+            sleep 5
+          done
+          if [ -z "$exit_code" ]; then
+            message="timed out waiting for the deployment script"
+            exit 1
+          fi
+
+          remote_result=$(ssh_exec "cat '$remote_run_dir/result' 2>/dev/null" || true)
+          remote_log=$(ssh_exec "cat '$remote_run_dir/run.log' 2>/dev/null" || true)
+          if [ -n "$remote_log" ]; then
+            printf '%s\n' "$remote_log"
+          fi
+          status=""
+          remote_rollback=""
+          while IFS='=' read -r key value; do
+            case "$key" in
+              status) status="$value" ;;
+              rollback) remote_rollback="$value" ;;
+              message) message="$value" ;;
+            esac
+          done <<< "$remote_result" || true
+
+          if [ "$exit_code" = "0" ] && [ "$status" != "failed" ]; then
+            result="success"
+            rollback="not_needed"
+            if [ -z "$message" ] || [ "$message" = "deployment failed" ]; then
+              message="deployed ${TAG}"
+            fi
+            exit 0
+          fi
+          result="failed"
+          rollback="${remote_rollback:-unknown}"
+          if [ -z "$message" ] || [ "$message" = "deployment failed" ]; then
+            message="deployment script exited with code ${exit_code}"
+          fi
+          exit 1
+
+      - name: Finalize GitHub deployment
+        if: always() && steps.deployment.outputs.id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOYMENT_ID: ${{ steps.deployment.outputs.id }}
+          RESULT: ${{ steps.deploy.outputs.result }}
+          ROLLBACK: ${{ steps.deploy.outputs.rollback }}
+          TAG: ${{ steps.release.outputs.tag }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ "$RESULT" = "success" ]; then
+            state="success"
+            description="Deployed ${TAG}"
+          else
+            state="failure"
+            case "${ROLLBACK:-}" in
+              success) description="Deploy failed; rolled back to the previous release" ;;
+              failed) description="Deploy failed; rollback failed" ;;
+              none) description="Deploy failed; no previous release to roll back to" ;;
+              *) description="Deploy failed" ;;
+            esac
+          fi
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/deployments/${DEPLOYMENT_ID}/statuses" \
+            -f state="$state" \
+            -f description="$description" \
+            -f log_url="$RUN_URL" >/dev/null
+
+      - name: Notify administrator
+        if: always() && steps.release.outputs.tag != ''
+        continue-on-error: true
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
+          RESULT: ${{ steps.deploy.outputs.result }}
+          ROLLBACK: ${{ steps.deploy.outputs.rollback }}
+          TAG: ${{ steps.release.outputs.tag }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ -z "${BOT_TOKEN:-}" ] || [ -z "${ADMIN_CHAT_ID:-}" ]; then
+            echo "Telegram notification skipped: missing BOT_TOKEN or ADMIN_CHAT_ID" >&2
+            exit 0
+          fi
+          if [ "$RESULT" = "success" ]; then
+            text="Bus Bot: новая версия ${TAG} выпущена и задеплоена в production. ${RUN_URL}"
+          else
+            case "${ROLLBACK:-}" in
+              success) rollback_text="Откат на предыдущую версию выполнен." ;;
+              failed) rollback_text="Откат на предыдущую версию не выполнен." ;;
+              none) rollback_text="Предыдущей версии для отката нет." ;;
+              *) rollback_text="Состояние отката неизвестно." ;;
+            esac
+            text="Bus Bot: деплой ${TAG} не выполнен. ${rollback_text} ${RUN_URL}"
+          fi
+          curl -fsS --retry 3 --retry-delay 2 -X POST \
+            "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${ADMIN_CHAT_ID}" \
+            --data-urlencode "text=${text}" \
+            --data-urlencode "disable_web_page_preview=true" >/dev/null
+
+      - name: Clean up deployment artifacts
+        if: always()
+        continue-on-error: true
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+        run: |
+          set -uo pipefail
+          ssh_dir="$RUNNER_TEMP/ssh"
+          if [ -n "${DEPLOY_HOST:-}" ] && [ -n "${DEPLOY_USER:-}" ] && [ -f "$ssh_dir/id_deploy" ]; then
+            port="${DEPLOY_PORT:-22}"
+            if printf '%s\n' "$port" | grep -Eq '^[0-9]{1,5}$'; then
+              ssh_opts=(
+                -i "$ssh_dir/id_deploy"
+                -p "$port"
+                -o BatchMode=yes
+                -o StrictHostKeyChecking=yes
+                -o UserKnownHostsFile="$ssh_dir/known_hosts"
+                -o ConnectTimeout=10
+              )
+              remote="${DEPLOY_USER}@${DEPLOY_HOST}"
+              if [ -n "${DEPLOY_PATH:-}" ] && printf '%s\n' "$DEPLOY_PATH" | grep -Eq '^/[A-Za-z0-9._/-]+$'; then
+                deploy_path="$DEPLOY_PATH"
+              else
+                deploy_path=$(ssh "${ssh_opts[@]}" "$remote" 'printf %s "$HOME/bus-bot"' 2>/dev/null || true)
+              fi
+              if printf '%s\n' "${deploy_path:-}" | grep -Eq '^/[A-Za-z0-9._/-]+$'; then
+                run_id="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+                # Remove the per-run directory only when the host script has
+                # finished (or the lock is free); a detached script still
+                # running owns its directory until it exits.
+                ssh "${ssh_opts[@]}" "$remote" \
+                  "if [ -f '$deploy_path/.deploy/runs/$run_id/exit_code' ]; then rm -rf -- '$deploy_path/.deploy/runs/$run_id'; elif [ -d '$deploy_path/.deploy' ] && command -v flock >/dev/null 2>&1 && flock -n '$deploy_path/.deploy/lock' true 2>/dev/null; then rm -rf -- '$deploy_path/.deploy/runs/$run_id'; fi" \
+                  >/dev/null 2>&1 || true
+              fi
+            fi
+          fi
+          rm -rf "$ssh_dir" "$RUNNER_TEMP/deploy.env" 2>/dev/null || true
+
+      - name: Fail job when deployment failed
+        if: always()
+        env:
+          RESULT: ${{ steps.deploy.outputs.result }}
+        run: |
+          if [ "${RESULT:-}" != "success" ]; then
+            echo "Production deployment did not succeed." >&2
+            exit 1
+          fi

@@ -1,7 +1,7 @@
 # Release a version
 
 The task: understand what CI runs and publish a new version with the manual
-Release workflow.
+Release workflow, which then triggers the production deployment.
 
 ## Continuous integration
 
@@ -16,9 +16,11 @@ and manual dispatches:
 - `build` — builds the Docker image; on `main` it pushes
   `ghcr.io/maks-burlakof/bus-bot:sha-<full-sha>` and `:main`.
 
-Superseded pull-request runs are cancelled. Dependabot groups uv updates into
-one `chore:` pull request labelled `dependencies`; `CODEOWNERS` requests review
-from `@maks-burlakof`. Pull requests merge with rebase, never merge commits.
+Superseded pull-request runs are cancelled. Dependabot groups uv and GitHub
+Actions updates into weekly `chore:` pull requests labelled `dependencies`;
+GitHub Actions references are pinned to commit SHAs. `CODEOWNERS` requests
+review from `@maks-burlakof`. Pull requests merge with rebase, never merge
+commits.
 
 See [Run tests and type checks](run-tests-and-checks.md) for the local commands
 behind the jobs.
@@ -39,13 +41,29 @@ The `Release` workflow is manual and runs only from `main`:
    GitHub Release with generated notes, deletes the release branch, and retags
    the already-built CI image as `vX.Y` and `latest` using
    `docker buildx imagetools create`. The image is not rebuilt.
+6. It dispatches the `Deploy` workflow on the new release tag. The Release
+   workflow succeeds when the dispatch is accepted; the deployment runs as a
+   separate workflow run and is recorded as a GitHub Deployment in the
+   `production` environment. A failed deployment does not unpublish the release:
+   it is marked as a failed deployment, the administrator receives a Telegram
+   notification, and the deployment can be retried manually with the latest
+   release.
 
 The `release` environment can require reviewers in repository settings. `main`
 is protected: pull requests are required, and force pushes and deletions are
 blocked.
 
+Releases created with `GITHUB_TOKEN` do not emit `release` events, so the
+Release workflow dispatches `deploy.yml` explicitly on the release tag instead
+of relying on a `release: published` trigger. The Deploy workflow also has a
+manual `workflow_dispatch` trigger whose `tag` input is optional; an empty input
+resolves the latest published release.
+
 ## Check
 
 The release page exists, the tag points at the merged release commit, and the
-container package has both `vX.Y` and `latest` tags. For deployment steps see
-[Deploy and upgrade](deploy-and-upgrade.md).
+container package has both `vX.Y` and `latest` tags. The `production`
+deployment finishes with state `success` and the administrator receives the
+Telegram notification. If the deployment fails, the deployment state is
+`failure` and the automatic rollback result is reported in the workflow summary
+and notification; see [Deploy and upgrade](deploy-and-upgrade.md#rollback).

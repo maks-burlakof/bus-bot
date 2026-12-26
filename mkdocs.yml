@@ -66,3 +66,5 @@ nav:
       - Telegram commands: reference/telegram.md
       - Data model: reference/data-model.md
       - Glossary: reference/glossary.md
+  - Decisions:
+      - Automated production deployment: adr/0001-automated-production-deployment.md

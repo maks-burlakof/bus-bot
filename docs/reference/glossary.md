@@ -147,6 +147,24 @@ The key/value record of startup time, last exception time, and job execution
 times. _Avoid_: Status file. Home:
 [System status](../learn/admin.md#system-status).
 
+## Release
+
+A version `vX.Y` published by the Release workflow: an annotated tag, a GitHub
+Release, and container images `vX.Y` and `latest` in GHCR. _Avoid_: Build,
+version. Home: [Production deployment](../learn/architecture.md#production-deployment).
+
+## Production deployment
+
+A rollout of a **Release** to the production VPS, tracked as a GitHub Deployment
+in the `production` environment with a success or failure status. _Avoid_:
+Deploy job, rollout. Home: [Production deployment](../learn/architecture.md#production-deployment).
+
+## Rollback
+
+Returning production to the previous **Release** image and configuration after a
+failed health check. _Avoid_: Revert, downgrade. Home:
+[Production deployment](../learn/architecture.md#production-deployment).
+
 ## Structured log
 
 A JSON record written by structlog with timestamp, level, logger, event, and
