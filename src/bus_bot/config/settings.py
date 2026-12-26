@@ -38,6 +38,8 @@ class Settings(BaseSettings):
     notify_hour: int = 0
     notify_minute: int = 0
     track_interval_seconds: int = 60
+    autobook_order_ready_timeout_seconds: float = 300.0
+    autobook_order_ready_poll_interval_seconds: float = 5.0
 
     @property
     def fallback_urls(self) -> tuple[str, ...]:
