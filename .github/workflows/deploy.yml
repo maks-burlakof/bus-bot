@@ -179,6 +179,7 @@ jobs:
           }
           on_exit() {
             emit_outputs
+            printf 'Deploy result: %s; rollback: %s; message: %s\n' "$result" "$rollback" "$message"
           }
           on_err() {
             trap - ERR
@@ -240,8 +241,20 @@ jobs:
             message="could not prepare the deployment directory on the host"
             exit 1
           fi
-          if ! ssh_exec "docker info >/dev/null 2>&1 && docker compose version >/dev/null 2>&1 && command -v flock >/dev/null 2>&1 && command -v setsid >/dev/null 2>&1"; then
-            message="host preflight failed (docker, compose, flock, or setsid is unavailable)"
+          if ! ssh_exec "docker info >/dev/null 2>&1"; then
+            message="host preflight failed: deploy user cannot access Docker (check docker group for DEPLOY_USER)"
+            exit 1
+          fi
+          if ! ssh_exec "docker compose version >/dev/null 2>&1"; then
+            message="host preflight failed: docker compose plugin is unavailable"
+            exit 1
+          fi
+          if ! ssh_exec "command -v flock >/dev/null 2>&1"; then
+            message="host preflight failed: flock is unavailable"
+            exit 1
+          fi
+          if ! ssh_exec "command -v setsid >/dev/null 2>&1"; then
+            message="host preflight failed: setsid is unavailable"
             exit 1
           fi
           if ! ssh_exec "cat > '$remote_run_dir/docker-compose.prod.yml.new'" < docker-compose.prod.yml; then
