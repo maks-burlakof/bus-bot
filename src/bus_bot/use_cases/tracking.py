@@ -4,7 +4,7 @@ from enum import StrEnum
 from time import perf_counter
 
 from bus_bot.domain.constants import DEFAULT_TRACK_LIMIT, MAX_TRACK_HISTORY
-from bus_bot.domain.models import Ride, TrackedRide, TrackedRideView, TrackStatus, User
+from bus_bot.domain.models import AtlasAccountStatus, Ride, TrackedRide, TrackedRideView, TrackStatus, User
 from bus_bot.ports.clock import Clock
 from bus_bot.ports.database import Database
 from bus_bot.ports.provider import RideProvider
@@ -101,7 +101,20 @@ class AddTrackedRideUseCase:
                 departure_time,
                 now,
             )
+            if await self._auto_book_by_default(user):
+                updated = await self._db.tracks.set_auto_book(track.id, user_id, True, now)
+                if updated is not None:
+                    track = updated
             return AddTrackOutcome(AddTrackResult.ADDED, track, limit=limit)
+
+    async def _auto_book_by_default(self, user: User | None) -> bool:
+        if user is None or not user.auto_book_enabled:
+            return False
+        account = await self._db.atlas_accounts.get(user.user_id)
+        if account is None or account.status is not AtlasAccountStatus.ACTIVE:
+            return False
+        active_auto_book = await self._db.tracks.count_active_auto_book(user.user_id)
+        return active_auto_book < user.auto_book_track_limit
 
 
 @dataclass(frozen=True, slots=True)

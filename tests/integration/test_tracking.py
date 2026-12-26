@@ -4,8 +4,9 @@ from dataclasses import replace
 from datetime import time, timedelta
 
 from bus_bot.adapters.db.sqlite import SqliteDatabase
+from bus_bot.adapters.security import FernetTokenCipher
 from bus_bot.domain.constants import DEFAULT_TRACK_LIMIT
-from bus_bot.domain.models import TelegramProfile, TrackStatus, UserRole
+from bus_bot.domain.models import AtlasAccountStatus, TelegramProfile, TrackStatus, UserRole
 from bus_bot.use_cases.tracking import (
     AddTrackedRideUseCase,
     AddTrackResult,
@@ -57,6 +58,58 @@ async def test_add_track_flow(
     assert added.track is not None
     duplicate = await use_case(user.user_id, travel_date, "Витебск", "Минск", time(4, 30), 0)
     assert duplicate.result is AddTrackResult.ALREADY_TRACKED
+
+
+async def test_add_track_enables_auto_book_by_default(
+    db: SqliteDatabase,
+    clock: FixedClock,
+    user: TelegramProfile,
+) -> None:
+    await db.users.set_auto_book(user.user_id, enabled=True, limit=2, now=clock.now())
+    await db.atlas_accounts.upsert(
+        user.user_id,
+        phone="+375291234567",
+        atlas_user_id=1,
+        refresh_token=FernetTokenCipher("test-key").encrypt("refresh-token"),
+        now=clock.now(),
+    )
+    use_case = AddTrackedRideUseCase(db, clock)
+    travel_date = clock.today() + timedelta(days=5)
+    first = await use_case(user.user_id, travel_date, "Витебск", "Минск", time(4, 30), 0)
+    assert first.result is AddTrackResult.ADDED
+    assert first.track is not None and first.track.auto_book
+    second = await use_case(user.user_id, travel_date, "Витебск", "Минск", time(6, 0), 0)
+    assert second.result is AddTrackResult.ADDED
+    assert second.track is not None and second.track.auto_book
+    third = await use_case(user.user_id, travel_date, "Витебск", "Минск", time(7, 0), 0)
+    assert third.result is AddTrackResult.ADDED
+    assert third.track is not None and not third.track.auto_book
+
+
+async def test_add_track_does_not_enable_auto_book_without_active_account(
+    db: SqliteDatabase,
+    clock: FixedClock,
+    user: TelegramProfile,
+) -> None:
+    use_case = AddTrackedRideUseCase(db, clock)
+    travel_date = clock.today() + timedelta(days=5)
+    disabled = await use_case(user.user_id, travel_date, "Витебск", "Минск", time(4, 30), 0)
+    assert disabled.track is not None and not disabled.track.auto_book
+
+    await db.users.set_auto_book(user.user_id, enabled=True, limit=2, now=clock.now())
+    no_account = await use_case(user.user_id, travel_date, "Витебск", "Минск", time(6, 0), 0)
+    assert no_account.track is not None and not no_account.track.auto_book
+
+    await db.atlas_accounts.upsert(
+        user.user_id,
+        phone="+375291234567",
+        atlas_user_id=1,
+        refresh_token=FernetTokenCipher("test-key").encrypt("refresh-token"),
+        now=clock.now(),
+    )
+    await db.atlas_accounts.set_status(user.user_id, AtlasAccountStatus.EXPIRED, clock.now())
+    expired = await use_case(user.user_id, travel_date, "Витебск", "Минск", time(7, 0), 0)
+    assert expired.track is not None and not expired.track.auto_book
 
 
 async def test_add_track_replaces_inactive_duplicate(

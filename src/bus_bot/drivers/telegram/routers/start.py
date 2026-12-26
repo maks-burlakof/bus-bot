@@ -202,22 +202,12 @@ async def start(message: Message, state: FSMContext, container: Container) -> No
     if not is_admin and not outcome.user.is_active:
         await _show_access_screen(message, container)
         return
-    await message.answer(
-        container.catalog.get("menu_restored"),
-        reply_markup=ReplyKeyboardRemove(),
-        disable_notification=True,
-    )
     await send_main_menu(message, container)
 
 
 @router.message(Command("menu"), AllowedUserFilter())
 async def menu_command(message: Message, state: FSMContext, container: Container) -> None:
     await state.clear()
-    await message.answer(
-        container.catalog.get("menu_restored"),
-        reply_markup=ReplyKeyboardRemove(),
-        disable_notification=True,
-    )
     await send_main_menu(message, container)
 
 
