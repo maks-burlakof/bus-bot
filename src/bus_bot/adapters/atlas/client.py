@@ -20,11 +20,18 @@ from bus_bot.domain.errors import (
     AtlasSessionExpiredError,
 )
 from bus_bot.ports.atlas import (
+    AtlasBus,
+    AtlasOrder,
     AtlasOrderRequest,
     AtlasOrderSummary,
     AtlasOrderVerification,
+    AtlasRefundAmount,
+    AtlasRefundQuote,
     AtlasRideBookingInfo,
+    AtlasRideDetails,
+    AtlasRouteStop,
     AtlasStop,
+    AtlasTicket,
     AtlasTokens,
     AtlasUser,
     SavedPassenger,
@@ -610,10 +617,262 @@ class AtlasApiClient:
             status=str(payload.get("status") or "unknown"),
         )
 
+    @staticmethod
+    def _as_int(value: Any) -> int:
+        try:
+            return int(float(value)) if value is not None else 0
+        except TypeError, ValueError:
+            return 0
+
+    @staticmethod
+    def _parse_datetime(value: Any) -> datetime | None:
+        if not isinstance(value, str) or not value:
+            return None
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return parsed.replace(tzinfo=None)
+
+    @staticmethod
+    def _parse_bus(raw: Any) -> AtlasBus | None:
+        if not isinstance(raw, dict):
+            return None
+        color_raw = raw.get("color")
+        if isinstance(color_raw, dict):
+            color = str(color_raw.get("name") or color_raw.get("code") or "")
+        else:
+            color = str(color_raw or "")
+        bus = AtlasBus(
+            mark=str(raw.get("mark") or ""),
+            model=str(raw.get("model") or ""),
+            reg=str(raw.get("reg") or ""),
+            color=color,
+        )
+        if not any((bus.mark, bus.model, bus.reg, bus.color)):
+            return None
+        return bus
+
+    @staticmethod
+    def _rule_text(raw: Any) -> str:
+        if not isinstance(raw, dict) or not raw.get("available"):
+            return ""
+        return str(raw.get("description") or "")
+
+    @staticmethod
+    def _as_dict(value: Any) -> dict[str, Any]:
+        return value if isinstance(value, dict) else {}
+
+    @classmethod
+    def _parse_order(cls, payload: dict[str, Any]) -> AtlasOrder:
+        pickup_raw = cls._as_dict(payload.get("pickupStop"))
+        discharge_raw = cls._as_dict(payload.get("dischargeStop"))
+        trip = cls._as_dict(payload.get("tripSummary"))
+        from_raw = cls._as_dict(trip.get("from"))
+        to_raw = cls._as_dict(trip.get("to"))
+        carrier_raw = cls._as_dict(trip.get("carrier"))
+        tickets: list[AtlasTicket] = []
+        raw_tickets = payload.get("tickets")
+        if isinstance(raw_tickets, list):
+            for raw in raw_tickets:
+                if not isinstance(raw, dict):
+                    continue
+                passenger = cls._as_dict(raw.get("passenger"))
+                ticket_data = cls._as_dict(raw.get("data"))
+                number_raw = ticket_data.get("number") or raw.get("id")
+                first_name = str(passenger.get("firstName") or "")
+                last_name = str(passenger.get("lastName") or "")
+                ticket_id = str(raw.get("id") or "")
+                if not ticket_id:
+                    continue
+                tickets.append(
+                    AtlasTicket(
+                        id=ticket_id,
+                        number=str(number_raw) if number_raw is not None and str(number_raw) else None,
+                        passenger_name=" ".join(part for part in (first_name, last_name) if part).strip(),
+                        seat=str(passenger.get("seat") or ""),
+                        ticket_type=str(passenger.get("ticketType") or ""),
+                        status=str(raw.get("status") or ""),
+                        price=cls._as_int(raw.get("price")),
+                        paid=cls._as_int(raw.get("paid")),
+                        refunded=cls._as_int(raw.get("refunded")),
+                        url=str(raw.get("url")) if raw.get("url") else None,
+                    )
+                )
+        payment_raw = payload.get("paymentMethod")
+        departure = cls._parse_datetime(pickup_raw.get("datetime")) or cls._parse_datetime(payload.get("departure"))
+        arrival = cls._parse_datetime(discharge_raw.get("datetime")) or cls._parse_datetime(payload.get("arrival"))
+        return AtlasOrder(
+            order_id=str(payload.get("id") or ""),
+            status=str(payload.get("status") or "unknown"),
+            ride_id=str(payload.get("rideId") or trip.get("rideId") or ""),
+            city_from=str(pickup_raw.get("city") or from_raw.get("desc") or ""),
+            city_to=str(discharge_raw.get("city") or to_raw.get("desc") or ""),
+            pickup_stop=str(pickup_raw.get("desc") or ""),
+            discharge_stop=str(discharge_raw.get("desc") or ""),
+            departure=departure,
+            arrival=arrival,
+            price=cls._as_int(payload.get("price")),
+            currency=str(trip.get("currency") or "BYN"),
+            payment_method=str(payment_raw) if payment_raw else None,
+            tickets=tuple(tickets),
+            route_name=str(trip.get("routeName") or trip.get("name") or ""),
+            carrier_name=str(carrier_raw.get("name") or trip.get("carrier") or ""),
+            bus=cls._parse_bus(trip.get("bus")),
+            created_at=cls._parse_datetime(payload.get("createdAt")),
+        )
+
+    @classmethod
+    def _parse_ride_details(cls, payload: Any) -> AtlasRideDetails:
+        if not isinstance(payload, dict):
+            raise AtlasError("Не удалось получить информацию о рейсе")
+        legal = cls._as_dict(payload.get("legal"))
+        freighter = cls._as_dict(payload.get("freighter"))
+        phones: list[str] = []
+        for raw_phones in (payload.get("carrier_phones"), legal.get("supportPhones")):
+            if isinstance(raw_phones, list):
+                for item in raw_phones:
+                    phone = str(item or "").strip()
+                    if phone and phone not in phones:
+                        phones.append(phone)
+        stops: list[AtlasRouteStop] = []
+        ride_stops = payload.get("rideStops")
+        if isinstance(ride_stops, dict):
+            for city, items in ride_stops.items():
+                if not isinstance(items, list):
+                    continue
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    stops.append(
+                        AtlasRouteStop(
+                            name=str(item.get("desc") or ""),
+                            city=str(item.get("city") or city),
+                            datetime=cls._parse_datetime(item.get("datetime")),
+                        )
+                    )
+        if not stops:
+            for list_key in ("pickupStops", "dischargeStops"):
+                items = payload.get(list_key)
+                if not isinstance(items, list):
+                    continue
+                for item in items:
+                    if isinstance(item, dict):
+                        stops.append(
+                            AtlasRouteStop(
+                                name=str(item.get("desc") or ""),
+                                city=str(item.get("city") or ""),
+                                datetime=cls._parse_datetime(item.get("datetime")),
+                            )
+                        )
+        seen: set[tuple[str, str, datetime | None]] = set()
+        unique_stops: list[AtlasRouteStop] = []
+        for stop in stops:
+            stop_key = (stop.city, stop.name, stop.datetime)
+            if stop_key in seen:
+                continue
+            seen.add(stop_key)
+            unique_stops.append(stop)
+        unique_stops.sort(key=lambda stop: (stop.datetime is None, stop.datetime or datetime.max))
+        return AtlasRideDetails(
+            route_name=str(payload.get("routeName") or payload.get("name") or ""),
+            carrier_name=str(payload.get("carrier") or legal.get("name") or freighter.get("name") or ""),
+            carrier_phones=tuple(phones),
+            legal_name=str(legal.get("name") or ""),
+            legal_address=str(legal.get("address") or ""),
+            bus=cls._parse_bus(payload.get("bus")),
+            stops=tuple(unique_stops),
+            refund_conditions=str(payload.get("refundConditions") or ""),
+            luggage_rules=cls._rule_text(payload.get("luggage")),
+            animals_rules=cls._rule_text(payload.get("animals")),
+        )
+
+    async def list_orders(
+        self,
+        id_token: str,
+        *,
+        limit: int = 25,
+        offset: int = 0,
+        kind: str = "upcoming",
+    ) -> list[AtlasOrder]:
+        api_type = "upcoming" if kind == "upcoming" else "all"
+        order_by = "asc" if kind == "upcoming" else "desc"
+        payload = await self._request_json(
+            "GET",
+            "/api/v2/orders",
+            params={
+                "limit": str(limit),
+                "offset": str(offset),
+                "type": api_type,
+                "orderBy": order_by,
+            },
+            id_token=id_token,
+        )
+        raw_orders = payload.get("orders") if isinstance(payload, dict) else None
+        if not isinstance(raw_orders, list):
+            return []
+        orders: list[AtlasOrder] = []
+        for item in raw_orders:
+            if not isinstance(item, dict):
+                continue
+            order = self._parse_order(item)
+            if order.order_id:
+                orders.append(order)
+        return orders
+
+    async def get_order(self, id_token: str, order_id: str) -> AtlasOrder:
+        payload = await self._request_json(
+            "GET",
+            f"/api/v2/orders/{quote(order_id, safe='')}",
+            id_token=id_token,
+        )
+        if not isinstance(payload, dict):
+            raise AtlasError("Не удалось получить заказ Atlasbus")
+        order = self._parse_order(payload)
+        if not order.order_id:
+            raise AtlasError("Atlasbus не вернул номер заказа")
+        return order
+
+    async def get_order_ride(self, id_token: str, order_id: str) -> AtlasRideDetails:
+        payload = await self._request_json(
+            "GET",
+            f"/api/v2/orders/{quote(order_id, safe='')}/ride",
+            id_token=id_token,
+        )
+        return self._parse_ride_details(payload)
+
+    async def get_refund_quote(self, id_token: str, ticket_id: str) -> AtlasRefundQuote:
+        payload = await self._request_json(
+            "GET",
+            f"/api/tickets/{quote(ticket_id, safe='')}/calc-refund",
+            id_token=id_token,
+        )
+        if not isinstance(payload, dict):
+            return AtlasRefundQuote(available=False, amounts=())
+        amounts: list[AtlasRefundAmount] = []
+        raw_amounts = payload.get("amount")
+        if isinstance(raw_amounts, list):
+            for item in raw_amounts:
+                if isinstance(item, dict):
+                    amounts.append(
+                        AtlasRefundAmount(
+                            price=self._as_int(item.get("price")),
+                            payment_type=str(item.get("paymentType") or ""),
+                        )
+                    )
+        return AtlasRefundQuote(available=bool(payload.get("available")), amounts=tuple(amounts))
+
     async def cancel_order(self, id_token: str, order_id: str) -> None:
         await self._request_json(
             "POST",
             f"/api/orders/{quote(order_id, safe='')}/cancel",
+            id_token=id_token,
+        )
+
+    async def cancel_ticket(self, id_token: str, ticket_id: str) -> None:
+        await self._request_json(
+            "POST",
+            f"/api/tickets/{quote(ticket_id, safe='')}/cancel",
             id_token=id_token,
         )
 

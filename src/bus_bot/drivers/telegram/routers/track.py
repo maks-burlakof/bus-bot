@@ -105,8 +105,12 @@ async def show_track(target: Message | CallbackQuery, container: Container) -> N
     if not views:
         await start_add_track(target, container)
         return
+    user = await container.get_user(user_id)
     text = format_track_list(views, container.catalog)
-    keyboard = track_keyboard(views)
+    keyboard = track_keyboard(
+        views,
+        auto_book_enabled=bool(user and user.auto_book_enabled),
+    )
     await show_screen(target, container, text, reply_markup=keyboard, parse_mode="Markdown")
 
 

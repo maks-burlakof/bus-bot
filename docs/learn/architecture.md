@@ -1,0 +1,99 @@
+# Architecture
+
+Bus Bot keeps its business rules independent of Telegram, the database, and the
+ride websites. External systems can change; the rules that decide what a user
+may do and when to notify them stay in the middle and remain testable without
+network access.
+
+## Layers
+
+| Layer | Path | Owns |
+| --- | --- | --- |
+| Domain | `src/bus_bot/domain/` | Entities, value objects, statuses, errors, constants, and the city list |
+| Use cases | `src/bus_bot/use_cases/` | One action or rule each; no aiogram, aiohttp, or database imports |
+| Ports | `src/bus_bot/ports/` | Protocols for the database, ride provider, notifier, clock, token cipher, and Atlasbus client |
+| Adapters | `src/bus_bot/adapters/` | SQLite, MongoDB, Atlasbus HTTP, route provider HTTP, aiogram notifier, clock, Fernet cipher |
+| Drivers | `src/bus_bot/drivers/` | aiogram routers, keyboards, screens, FSM states, and the scheduler |
+| Configuration | `src/bus_bot/config/` | Pydantic settings and structlog setup |
+| Entry points | `src/bus_bot/__main__.py`, `workers/`, `tools/` | Bot process, one-shot workers, migrations, invite codes, and the log viewer |
+
+Domain and use-case modules do not import aiogram, aiosqlite, pymongo, or aiohttp.
+The transport, database, and Telegram are adapters behind ports.
+
+## Ports and adapters
+
+| Port | Adapter used by default | Chosen by |
+| --- | --- | --- |
+| `Database` | `MongoDatabase` (default) or `SqliteDatabase` | [DB_BACKEND](../reference/configuration.md#db_backend) |
+| `RideProvider` | `RouteByRideProvider` | [ROUTEBY_BASE_URL](../reference/configuration.md#routeby_base_url), [ROUTEBY_FALLBACK_URLS](../reference/configuration.md#routeby_fallback_urls) |
+| `Notifier` | `AiogramNotifier` | Always Telegram |
+| `Clock` | `SystemClock` | [TIMEZONE](../reference/configuration.md#timezone) |
+| `TokenCipher` | `FernetTokenCipher` | [ATLAS_TOKEN_KEY](../reference/configuration.md#atlas_token_key) |
+| `AtlasClient` | `AtlasApiClient` | [ATLAS_BASE_URL](../reference/configuration.md#atlas_base_url) |
+
+The MongoDB adapter connects to [MONGODB_URL](../reference/configuration.md#mongodb_url)
+and [MONGODB_DATABASE](../reference/configuration.md#mongodb_database); it is
+the default for local development and production. The SQLite adapter stores
+data in [DATABASE_PATH](../reference/configuration.md#database_path) and remains
+for legacy imports and SQLite tests. Both implement the same repositories; see
+the [data model](../reference/data-model.md) for the persisted entities.
+
+`Database.transaction()` is implemented by both adapters. The MongoDB adapter
+binds a PyMongo session to the current task and opens a multi-document
+transaction, so critical multi-record changes are atomic. External HTTP and
+Telegram calls never run inside a transaction. Details are in
+[Run with MongoDB](../guides/run-with-mongodb.md#transactions-and-consistency).
+
+The ride provider and Atlasbus client both use
+[REQUEST_TIMEOUT_SECONDS](../reference/configuration.md#request_timeout_seconds)
+for HTTP requests. The Atlasbus client also reads
+[ATLAS_FIREBASE_API_KEY](../reference/configuration.md#atlas_firebase_api_key)
+and [ATLAS_APP_VERSION](../reference/configuration.md#atlas_app_version); the
+[Auto-book](../auto-book.md) page teaches how those pieces fit together.
+
+## Application lifecycle
+
+`Settings` loads environment variables and an optional `.env` file. `build_container`
+wires the use cases, adapters, notifier, and aiogram dispatcher into one `Container`
+in `src/bus_bot/bootstrap.py`. The container is stored in the dispatcher data and
+passed to handlers as `container`.
+
+Startup does the following:
+
+1. If [AUTO_MIGRATE](../reference/configuration.md#auto_migrate) is enabled and the
+   backend is SQLite, run the migration runner.
+2. Connect the database and initialize the `system_state` row.
+3. Start a heartbeat task that writes the current time to
+   [HEARTBEAT_PATH](../reference/configuration.md#heartbeat_path) every 15 seconds.
+   The container healthcheck compares that timestamp with the current time.
+4. Connect to Telegram with [BOT_TOKEN](../reference/configuration.md#bot_token) and
+   log `bot.connected`.
+5. Start the [scheduler](#scheduler) when
+   [SCHEDULER_ENABLED](../reference/configuration.md#scheduler_enabled) is true.
+6. Poll Telegram updates until the shutdown or restart event is set. Unexpected
+   polling errors are logged and forwarded to [ADMIN_CHAT_ID](../reference/configuration.md#admin_chat_id).
+
+Shutdown closes the Atlasbus client, provider session, database, and Telegram
+session. A restart request from an administrator makes the main loop replace the
+process with a fresh `python -m bus_bot` process; a shutdown request stops the
+loop cleanly. [Logging](logging.md) describes the records written during all of
+these steps.
+
+## Scheduler
+
+`ReminderScheduler` in `src/bus_bot/drivers/scheduler/runner.py` runs two jobs in
+the bot process with APScheduler:
+
+- an interval job that starts five seconds after startup and repeats every
+  [TRACK_INTERVAL_SECONDS](../reference/configuration.md#track_interval_seconds)
+  seconds;
+- a cron job that runs daily at [NOTIFY_HOUR](../reference/configuration.md#notify_hour)
+  and [NOTIFY_MINUTE](../reference/configuration.md#notify_minute) in
+  [TIMEZONE](../reference/configuration.md#timezone).
+
+Both jobs allow one running instance, coalesce missed runs, and record their
+execution in `system_state`. A job failure writes `exception_time` and sends an
+error message to the administrator. The job rules themselves are taught in
+[Tracking and reminders](tracking-and-reminders.md). The same jobs can be run
+once from the command line with the
+[bot-reminder](../reference/cli.md#bot-reminder) entry point.

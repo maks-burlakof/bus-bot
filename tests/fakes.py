@@ -1,17 +1,24 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
 
 from bus_bot.domain.errors import ProviderUnavailableError
 from bus_bot.domain.models import AutoBookOrder, Ride, TelegramProfile, TrackedRide, User
 from bus_bot.ports.atlas import (
+    AtlasBus,
+    AtlasOrder,
     AtlasOrderRequest,
     AtlasOrderSummary,
     AtlasOrderVerification,
+    AtlasRefundAmount,
+    AtlasRefundQuote,
     AtlasRideBookingInfo,
+    AtlasRideDetails,
+    AtlasRouteStop,
     AtlasStop,
+    AtlasTicket,
     AtlasTokens,
     AtlasUser,
     SavedPassenger,
@@ -201,6 +208,46 @@ class RecordingNotifier:
         return DeliveryResult(ok=True)
 
 
+def make_atlas_order(order_id: str = "order-1", **overrides: object) -> AtlasOrder:
+    order = _default_atlas_order(order_id)
+    return replace(order, **overrides)  # type: ignore[arg-type]
+
+
+def _default_atlas_order(order_id: str) -> AtlasOrder:
+    return AtlasOrder(
+        order_id=order_id,
+        status="active",
+        ride_id="ride-1",
+        city_from="Витебск",
+        city_to="Минск",
+        pickup_stop="ЖД Вокзал",
+        discharge_stop="Автовокзал",
+        departure=datetime(2026, 12, 30, 4, 30),
+        arrival=datetime(2026, 12, 30, 8, 40),
+        price=13,
+        currency="BYN",
+        payment_method="cash",
+        tickets=(
+            AtlasTicket(
+                id="ims4:6197792",
+                number="6197792",
+                passenger_name="Максим Бурлаков",
+                seat="",
+                ticket_type="Взрослый",
+                status="active",
+                price=13,
+                paid=0,
+                refunded=0,
+                url="https://atlasbus.by/ticket/example",
+            ),
+        ),
+        route_name="Витебск — Минск",
+        carrier_name="ООО ЮнибусБел",
+        bus=AtlasBus(mark="GAZ", model="AR65R52", reg="BB 4857-7", color="Белый"),
+        created_at=datetime(2026, 12, 20, 12, 0),
+    )
+
+
 @dataclass
 class FakeAtlasClient:
     provider: str = "atlas"
@@ -224,6 +271,15 @@ class FakeAtlasClient:
     confirm_error: Exception | None = None
     get_order_error: Exception | None = None
     cancel_error: Exception | None = None
+    list_orders_error: Exception | None = None
+    order_detail_error: Exception | None = None
+    ride_error: Exception | None = None
+    refund_error: Exception | None = None
+    cancel_ticket_error: Exception | None = None
+    orders: list[AtlasOrder] = field(default_factory=list)
+    order_details: dict[str, AtlasOrder] = field(default_factory=dict)
+    ride_details: AtlasRideDetails | None = None
+    refund_quotes: dict[str, AtlasRefundQuote] = field(default_factory=dict)
     calls: list[str] = field(default_factory=list)
     phones_requested: list[str] = field(default_factory=list)
     verified: list[tuple[str, str]] = field(default_factory=list)
@@ -231,6 +287,7 @@ class FakeAtlasClient:
     confirmed_orders: list[str] = field(default_factory=list)
     verified_orders: list[str] = field(default_factory=list)
     canceled_orders: list[str] = field(default_factory=list)
+    canceled_tickets: list[str] = field(default_factory=list)
 
     async def get_auth_provider(self, phone: str) -> str:
         self.calls.append("provider")
@@ -343,6 +400,79 @@ class FakeAtlasClient:
         if self.cancel_error is not None:
             raise self.cancel_error
         self.canceled_orders.append(order_id)
+
+    async def list_orders(
+        self,
+        id_token: str,
+        *,
+        limit: int = 25,
+        offset: int = 0,
+        kind: str = "upcoming",
+    ) -> list[AtlasOrder]:
+        self.calls.append("list_orders")
+        if self.list_orders_error is not None:
+            raise self.list_orders_error
+        return self.orders[offset : offset + limit]
+
+    async def get_order(self, id_token: str, order_id: str) -> AtlasOrder:
+        self.calls.append("get_order")
+        if self.order_detail_error is not None:
+            raise self.order_detail_error
+        order = self.order_details.get(order_id) or _default_atlas_order(order_id)
+        if order.order_id in self.canceled_orders:
+            return replace(
+                order,
+                status="cancelled",
+                tickets=tuple(replace(ticket, status="cancelled") for ticket in order.tickets),
+            )
+        if self.canceled_tickets:
+            tickets = tuple(
+                replace(ticket, status="cancelled") if ticket.id in self.canceled_tickets else ticket
+                for ticket in order.tickets
+            )
+            if tickets != order.tickets:
+                active = [ticket for ticket in tickets if ticket.status not in {"cancelled", "expired"}]
+                return replace(order, status="cancelled" if not active else order.status, tickets=tickets)
+        return order
+
+    async def get_order_ride(self, id_token: str, order_id: str) -> AtlasRideDetails:
+        self.calls.append("get_order_ride")
+        if self.ride_error is not None:
+            raise self.ride_error
+        if self.ride_details is not None:
+            return self.ride_details
+        return AtlasRideDetails(
+            route_name="Витебск — Минск",
+            carrier_name="ООО ЮнибусБел",
+            carrier_phones=("+375290000000",),
+            legal_name="ООО ЮнибусБел",
+            legal_address="Минск",
+            bus=AtlasBus(mark="GAZ", model="AR65R52", reg="BB 4857-7", color="Белый"),
+            stops=(
+                AtlasRouteStop(name="ЖД Вокзал", city="Витебск", datetime=datetime(2026, 12, 30, 4, 30)),
+                AtlasRouteStop(name="Автовокзал", city="Минск", datetime=datetime(2026, 12, 30, 8, 40)),
+            ),
+            refund_conditions="<ul><li>Возврат по правилам перевозчика</li></ul>",
+            luggage_rules="",
+            animals_rules="",
+        )
+
+    async def get_refund_quote(self, id_token: str, ticket_id: str) -> AtlasRefundQuote:
+        self.calls.append("get_refund_quote")
+        if self.refund_error is not None:
+            raise self.refund_error
+        if ticket_id in self.refund_quotes:
+            return self.refund_quotes[ticket_id]
+        return AtlasRefundQuote(
+            available=True,
+            amounts=(AtlasRefundAmount(price=13, payment_type="cash"),),
+        )
+
+    async def cancel_ticket(self, id_token: str, ticket_id: str) -> None:
+        self.calls.append("cancel_ticket")
+        if self.cancel_ticket_error is not None:
+            raise self.cancel_ticket_error
+        self.canceled_tickets.append(ticket_id)
 
     async def close(self) -> None:
         return None

@@ -406,6 +406,8 @@ class AutoBookOrderRepository(Protocol):
 
     async def get_booked_for_track(self, track_id: int) -> AutoBookOrder | None: ...
 
+    async def get_by_atlas_order_id(self, user_id: int, atlas_order_id: str) -> AutoBookOrder | None: ...
+
 
 class Database(Protocol):
     @property

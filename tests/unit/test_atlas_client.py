@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
 import aiohttp
@@ -21,6 +21,9 @@ from bus_bot.ports.atlas import (
     AtlasOrderRequest,
     AtlasOrderVerification,
     AtlasPassengerRequest,
+    AtlasRefundAmount,
+    AtlasRefundQuote,
+    AtlasTicket,
     AtlasTokens,
     SmsCodeRequested,
 )
@@ -488,3 +491,164 @@ async def test_order_lifecycle_methods() -> None:
     verification = await client.verify_order("token", "order-1")
     assert verification == AtlasOrderVerification(status="unknown", booking_failed=False)
     await client.close()
+
+
+async def test_orders_tickets_and_ride_methods() -> None:
+    order_payload = {
+        "id": "order-1",
+        "status": "active",
+        "rideId": "ims4:abc:621986:625743",
+        "createdAt": "2026-12-20T12:00:00.000Z",
+        "price": 13,
+        "paymentMethod": "cash",
+        "pickupStop": {"desc": "ЖД Вокзал", "city": "Шумилино", "datetime": "2027-01-06T06:52:00"},
+        "dischargeStop": {"desc": "Автовокзал", "city": "Минск", "datetime": "2027-01-06T08:40:00"},
+        "tripSummary": {
+            "rideId": "ims4:abc",
+            "routeName": "Шумилино — Минск",
+            "currency": "BYN",
+            "carrier": {"name": "ООО Перевозчик"},
+            "bus": {"mark": "GAZ", "model": "AR65", "reg": "BB 1234-7", "color": {"name": "Белый"}},
+            "from": {"desc": "Шумилино"},
+            "to": {"desc": "Минск"},
+        },
+        "tickets": [
+            {
+                "id": "ims4:6197792",
+                "status": "active",
+                "price": 13,
+                "paid": 0,
+                "refunded": 0,
+                "url": "https://atlasbus.by/ticket/abc",
+                "data": {"number": "6197792"},
+                "passenger": {
+                    "firstName": "Иван",
+                    "lastName": "Иванов",
+                    "seat": "5",
+                    "ticketType": "Взрослый",
+                },
+            }
+        ],
+    }
+    ride_payload = {
+        "routeName": "Шумилино — Минск",
+        "carrier": "ООО Перевозчик",
+        "carrier_phones": ["+375290000000", "+375290000001"],
+        "legal": {
+            "name": "ООО Перевозчик",
+            "address": "Минск",
+            "supportPhones": ["+375290000000", "+375290000002"],
+        },
+        "bus": {"mark": "GAZ", "model": "AR65", "reg": "BB 1234-7", "color": {"name": "Белый"}},
+        "refundConditions": "<ul><li>Возврат</li></ul>",
+        "luggage": {"available": True, "description": "Багаж"},
+        "animals": {"available": False, "description": "Нельзя"},
+        "rideStops": {
+            "Витебск": [{"desc": "ЖД Вокзал", "city": "Витебск", "datetime": "2027-01-06T06:52:00"}],
+            "Минск": [{"desc": "Автовокзал", "city": "Минск", "datetime": "2027-01-06T08:40:00"}],
+        },
+    }
+    calls: list[tuple[str, str, dict[str, Any]]] = []
+
+    def handler(method: str, url: str, kwargs: dict[str, Any]) -> tuple[int, Any]:
+        calls.append((method, url, kwargs))
+        if method == "GET" and url.endswith("/api/v2/orders"):
+            return 200, {"orders": [order_payload]}
+        if method == "GET" and url.endswith("/api/v2/orders/order-1"):
+            return 200, order_payload
+        if method == "GET" and url.endswith("/api/v2/orders/order-1/ride"):
+            return 200, ride_payload
+        if method == "GET" and url.endswith("/api/tickets/ims4%3A6197792/calc-refund"):
+            return 200, {"available": True, "amount": [{"price": 13, "paymentType": "cash"}]}
+        if method == "POST" and url.endswith("/api/tickets/ims4%3A6197792/cancel"):
+            return 201, {"success": True}
+        raise AssertionError(url)
+
+    client, _ = _client(handler)
+    orders = await client.list_orders("token", limit=6, offset=5, kind="upcoming")
+    assert len(orders) == 1
+    order = orders[0]
+    assert order.order_id == "order-1"
+    assert order.status == "active"
+    assert order.payment_method == "cash"
+    assert order.city_from == "Шумилино"
+    assert order.city_to == "Минск"
+    assert order.pickup_stop == "ЖД Вокзал"
+    assert order.discharge_stop == "Автовокзал"
+    assert order.departure == datetime(2027, 1, 6, 6, 52)
+    assert order.arrival == datetime(2027, 1, 6, 8, 40)
+    assert order.price == 13
+    assert order.currency == "BYN"
+    assert order.route_name == "Шумилино — Минск"
+    assert order.carrier_name == "ООО Перевозчик"
+    assert order.bus is not None
+    assert (order.bus.mark, order.bus.model, order.bus.reg, order.bus.color) == (
+        "GAZ",
+        "AR65",
+        "BB 1234-7",
+        "Белый",
+    )
+    assert order.tickets == (
+        AtlasTicket(
+            id="ims4:6197792",
+            number="6197792",
+            passenger_name="Иван Иванов",
+            seat="5",
+            ticket_type="Взрослый",
+            status="active",
+            price=13,
+            paid=0,
+            refunded=0,
+            url="https://atlasbus.by/ticket/abc",
+        ),
+    )
+    assert calls[0][0] == "GET"
+    assert calls[0][1] == f"{BASE}/api/v2/orders"
+    assert calls[0][2]["params"] == {
+        "limit": "6",
+        "offset": "5",
+        "type": "upcoming",
+        "orderBy": "asc",
+    }
+    assert calls[0][2]["headers"]["Authorization"] == "token"
+
+    await client.list_orders("token", kind="history")
+    assert calls[1][2]["params"]["type"] == "all"
+    assert calls[1][2]["params"]["orderBy"] == "desc"
+
+    fetched = await client.get_order("token", "order-1")
+    assert fetched.order_id == "order-1"
+    assert calls[2][1] == f"{BASE}/api/v2/orders/order-1"
+
+    ride = await client.get_order_ride("token", "order-1")
+    assert ride.route_name == "Шумилино — Минск"
+    assert ride.carrier_name == "ООО Перевозчик"
+    assert ride.carrier_phones == ("+375290000000", "+375290000001", "+375290000002")
+    assert (ride.legal_name, ride.legal_address) == ("ООО Перевозчик", "Минск")
+    assert ride.bus is not None and ride.bus.reg == "BB 1234-7"
+    assert [(stop.city, stop.name, stop.datetime) for stop in ride.stops] == [
+        ("Витебск", "ЖД Вокзал", datetime(2027, 1, 6, 6, 52)),
+        ("Минск", "Автовокзал", datetime(2027, 1, 6, 8, 40)),
+    ]
+    assert ride.refund_conditions == "<ul><li>Возврат</li></ul>"
+    assert ride.luggage_rules == "Багаж"
+    assert ride.animals_rules == ""
+    assert calls[3][1] == f"{BASE}/api/v2/orders/order-1/ride"
+
+    quote = await client.get_refund_quote("token", "ims4:6197792")
+    assert quote == AtlasRefundQuote(
+        available=True,
+        amounts=(AtlasRefundAmount(price=13, payment_type="cash"),),
+    )
+    assert calls[4][1] == f"{BASE}/api/tickets/ims4%3A6197792/calc-refund"
+
+    await client.cancel_ticket("token", "ims4:6197792")
+    assert calls[5][0] == "POST"
+    assert calls[5][1] == f"{BASE}/api/tickets/ims4%3A6197792/cancel"
+
+    client, _ = _client(lambda *_: (200, {"orders": "bad"}))
+    assert await client.list_orders("token") == []
+    client, _ = _client(lambda *_: (200, "bad"))
+    assert await client.get_refund_quote("token", "t") == AtlasRefundQuote(available=False, amounts=())
+    with pytest.raises(AtlasError):
+        await client.get_order("token", "order-1")

@@ -1,0 +1,89 @@
+# Users and access
+
+The bot is private: a random Telegram user must not consume provider requests or
+administrator attention. Every update from an unknown user stops at the access
+screen, and a banned user is ignored completely.
+
+## User
+
+A **User** is a Telegram account known to the bot, stored in the
+[users](../reference/data-model.md#users) table. The record holds the Telegram
+profile, `is_active`, `role`, `timezone`, three limits, and timestamps. A user is
+active after registering with an invite code or after being approved by an
+administrator. The administrator is always active and keeps the role `admin`;
+the admin chat id comes from [ADMIN_CHAT_ID](../reference/configuration.md#admin_chat_id)
+and the default timezone from [TIMEZONE](../reference/configuration.md#timezone).
+
+The first update from a Telegram account creates a `users` row with
+`is_active = 0` and role `user` unless the account is the administrator. Active
+users are allowed through `AllowedUserFilter`; inactive users see the access
+screen.
+
+## Admin
+
+An **Admin** is a user with role `admin`, or the chat id in
+[ADMIN_CHAT_ID](../reference/configuration.md#admin_chat_id). The admin bypasses
+access checks, can never be banned, and sees the admin panel entry in the main
+menu. The [Admin and feedback](admin.md) page describes the panel.
+
+## Invite code
+
+An **Invite code** is a single-use code made of three distinct Russian words
+joined by hyphens, such as `пиво-маршрутка-пятница`. Codes are stored in
+[invite_codes](../reference/data-model.md#invite_codes). The bot normalizes
+spaces and underscores to hyphens and matches case-insensitively.
+
+Generate codes with the [bot-invite-codes](../reference/cli.md#bot-invite-codes)
+CLI or from the admin panel. The CLI prints one code per line; `--n` sets the
+count from 1 to 100, and `--prune` deletes every existing code, including used
+ones, before generating a fresh set.
+
+## Registration
+
+Registration has two paths:
+
+- the administrator is activated automatically on their first update and can use
+  the bot without a code;
+- a Telegram user opens [`/start`](../reference/telegram.md#start), chooses the
+  invite-code button or sends [`/register`](../reference/telegram.md#register),
+  and enters a valid available code.
+
+A successful registration marks the code used, activates the user, closes any
+pending access request, and sends the main menu. An already active user who
+sends a code receives the existing-registration message.
+
+## Access request
+
+An **Access request** is a pending request from an unregistered user, stored in
+[access_requests](../reference/data-model.md#access_requests). The user presses
+the request-access button on the access screen. The bot creates a request with
+status `pending` and sends the administrator buttons to approve, reject, or ban.
+
+Statuses are `pending`, `approved`, `rejected`, and `banned`. There is at most
+one pending request per user. A rejected user cannot create another request for
+10 minutes; the reply states the remaining minutes. A pending request is
+approved when an administrator presses approve, which activates the user, or
+when the user registers with an invite code.
+
+## Banned user
+
+A **Banned user** is stored in [banned_users](../reference/data-model.md#banned_users).
+Banning sets `is_active = 0`, records the ban, closes any pending request, and
+stops the bot from answering further messages. `BannedUserMiddleware` checks the
+table before handlers and ignores every message and callback from a banned user.
+The administrator cannot be banned. An administrator can unban a user from the
+admin panel.
+
+## User limits
+
+Each user has three limits:
+
+- `notify_limit` — active [Notify subscriptions](tracking-and-reminders.md#notify-subscription);
+- `track_limit` — active [Tracked rides](tracking-and-reminders.md#tracked-ride);
+- `auto_book_track_limit` — active [Auto-book tracks](../auto-book.md#auto-book-track).
+
+Defaults are 50 for notify subscriptions and 10 for tracked rides and auto-book
+tracks. Administrators edit the limits per user in the admin panel; the maximum
+is 50 for each. Lowering the **Auto-book limit** disables excess active
+**Auto-book tracks** and notifies the user; turning **Auto-book permission** off
+keeps them for later. See [Auto-book](../auto-book.md#auto-book-permission).

@@ -13,15 +13,23 @@ Rules:
 - A committed graphify-out/graph.json is rewritten whole on every build, so a large diff to it in a pull request is expected. Do not flag it as churn or suggest skipping the graph rebuild or its hooks.
 
 # graphify
-- **graphify** (`.claude/skills/graphify/SKILL.md`) - any input to knowledge graph. Trigger: `/graphify`
+- **graphify** — use the installed graphify skill for any input to knowledge graph. Trigger: `/graphify`
 When the user types `/graphify`, use the installed graphify skill or instructions before doing anything else.
 
 ## Documentation
 
-Feature documentation lives in `docs/` (for example `docs/auto-book.md`) and is the source of truth for how a feature works.
+Feature documentation lives in `docs/` and is the source of truth for how a feature works. The site has four sections, all in `mkdocs.yml` navigation:
+
+- Quick starts at `docs/index.md` and `docs/quickstart/`;
+- Learn concepts in `docs/learn/` and `docs/auto-book.md`;
+- task guides in `docs/guides/`;
+- hand-written reference entries in `docs/reference/`.
 
 Rules:
 - Whenever you change a feature's behaviour, API calls, data model, configuration, error handling, or known pitfalls, update the matching document in `docs/` in the same change.
 - Before finishing a task, check whether any document in `docs/` describes the changed logic and update it; never leave documentation contradicting the code.
-- When adding a documented feature, add or extend its file in `docs/` and link it from `README.md`.
-- When adding or renaming a domain term defined in `GLOSSARY.md`, update the glossary and every document that uses the term.
+- A fact lives in one home. Configuration environment variables live in `docs/reference/configuration.md`, console entry points in `docs/reference/cli.md`, Telegram commands in `docs/reference/telegram.md`, tables in `docs/reference/data-model.md`, and domain terms in `docs/reference/glossary.md` (`GLOSSARY.md` is a pointer). Other pages link to those entries instead of repeating them.
+- When adding a documented feature, add or extend its page in `docs/`, place it in `mkdocs.yml` navigation, and link it from `README.md` when it is a top-level entry point.
+- When adding or renaming a domain term, update `docs/reference/glossary.md` and every document that uses the term.
+- After changing docs, run `uv run python scripts/check_docs.py` and `uv run --group docs mkdocs build --strict`. If you add or rename a page or heading, update the URL list with `uv run python scripts/check_docs.py --update-urls` and add a redirect to `docs/_redirects.txt` for any removed URL.
+- After modifying code, run `graphify update .` to keep the graph current.

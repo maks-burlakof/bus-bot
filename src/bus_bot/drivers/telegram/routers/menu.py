@@ -17,6 +17,7 @@ from bus_bot.drivers.telegram.helpers import (
 from bus_bot.drivers.telegram.keyboards import (
     AUTOBOOK_BUTTON,
     MAIN_MENU_BUTTON,
+    TICKETS_BUTTON,
     back_keyboard,
     more_keyboard,
 )
@@ -24,6 +25,7 @@ from bus_bot.drivers.telegram.routers.admin import show_admin_panel
 from bus_bot.drivers.telegram.routers.autobook import show_autobook
 from bus_bot.drivers.telegram.routers.notify import show_notify
 from bus_bot.drivers.telegram.routers.search import show_favorites, show_search
+from bus_bot.drivers.telegram.routers.tickets import show_tickets
 from bus_bot.drivers.telegram.routers.track import show_track
 from bus_bot.drivers.telegram.screen import remember_screen, show_screen
 from bus_bot.drivers.telegram.states import FeedbackStates
@@ -77,6 +79,12 @@ async def favorites_button(message: Message, container: Container, state: FSMCon
 async def autobook_button(message: Message, container: Container, state: FSMContext) -> None:
     await state.clear()
     await show_autobook(message, container)
+
+
+@router.message(F.text == TICKETS_BUTTON, AllowedUserFilter())
+async def tickets_button(message: Message, container: Container, state: FSMContext) -> None:
+    await state.clear()
+    await show_tickets(message, container, state, kind="upcoming", offset=0)
 
 
 @router.message(F.text == "⚙️ Ещё", AllowedUserFilter())
@@ -155,6 +163,7 @@ async def menu_callback(
         "favorites": lambda: show_favorites(callback, container),
         "more": lambda: _show_more(callback, container),
         "autobook": lambda: show_autobook(callback, container),
+        "tickets": lambda: show_tickets(callback, container, state, kind="upcoming", offset=0),
     }
     handler = navigation.get(action)
     if handler is not None:

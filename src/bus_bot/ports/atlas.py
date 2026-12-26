@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from typing import Protocol
 
 
@@ -84,6 +84,82 @@ class AtlasOrderVerification:
     booking_failed: bool
 
 
+@dataclass(frozen=True, slots=True)
+class AtlasBus:
+    mark: str
+    model: str
+    reg: str
+    color: str
+
+
+@dataclass(frozen=True, slots=True)
+class AtlasTicket:
+    id: str
+    number: str | None
+    passenger_name: str
+    seat: str
+    ticket_type: str
+    status: str
+    price: int
+    paid: int
+    refunded: int
+    url: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class AtlasOrder:
+    order_id: str
+    status: str
+    ride_id: str
+    city_from: str
+    city_to: str
+    pickup_stop: str
+    discharge_stop: str
+    departure: datetime | None
+    arrival: datetime | None
+    price: int
+    currency: str
+    payment_method: str | None
+    tickets: tuple[AtlasTicket, ...]
+    route_name: str
+    carrier_name: str
+    bus: AtlasBus | None
+    created_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class AtlasRouteStop:
+    name: str
+    city: str
+    datetime: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class AtlasRideDetails:
+    route_name: str
+    carrier_name: str
+    carrier_phones: tuple[str, ...]
+    legal_name: str
+    legal_address: str
+    bus: AtlasBus | None
+    stops: tuple[AtlasRouteStop, ...]
+    refund_conditions: str
+    luggage_rules: str
+    animals_rules: str
+
+
+@dataclass(frozen=True, slots=True)
+class AtlasRefundAmount:
+    price: int
+    payment_type: str
+
+
+@dataclass(frozen=True, slots=True)
+class AtlasRefundQuote:
+    available: bool
+    amounts: tuple[AtlasRefundAmount, ...]
+
+
 class AtlasClient(Protocol):
     async def get_auth_provider(self, phone: str) -> str: ...
 
@@ -118,6 +194,23 @@ class AtlasClient(Protocol):
 
     async def get_order_summary(self, id_token: str, order_id: str) -> AtlasOrderSummary: ...
 
+    async def list_orders(
+        self,
+        id_token: str,
+        *,
+        limit: int = 25,
+        offset: int = 0,
+        kind: str = "upcoming",
+    ) -> list[AtlasOrder]: ...
+
+    async def get_order(self, id_token: str, order_id: str) -> AtlasOrder: ...
+
+    async def get_order_ride(self, id_token: str, order_id: str) -> AtlasRideDetails: ...
+
+    async def get_refund_quote(self, id_token: str, ticket_id: str) -> AtlasRefundQuote: ...
+
     async def cancel_order(self, id_token: str, order_id: str) -> None: ...
+
+    async def cancel_ticket(self, id_token: str, ticket_id: str) -> None: ...
 
     async def close(self) -> None: ...

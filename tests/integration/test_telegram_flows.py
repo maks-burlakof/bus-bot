@@ -24,7 +24,7 @@ from bus_bot.adapters.telegram.notifier import AiogramNotifier
 from bus_bot.bootstrap import Container
 from bus_bot.config.settings import Settings
 from bus_bot.domain.constants import DEFAULT_NOTIFY_LIMIT, MAX_FEEDBACK_LENGTH
-from bus_bot.domain.errors import AtlasAuthError
+from bus_bot.domain.errors import AtlasAuthError, AtlasSessionExpiredError
 from bus_bot.domain.models import (
     AtlasAccountStatus,
     AutoBookOrder,
@@ -47,6 +47,9 @@ from bus_bot.drivers.telegram.callbacks import (
     LogsCB,
     MenuCB,
     NotifyCB,
+    TicketsListCB,
+    TicketsOrderCB,
+    TicketsTicketCB,
     TimeCB,
     TrackCB,
 )
@@ -54,8 +57,10 @@ from bus_bot.drivers.telegram.keyboards import (
     ACCESS_CODE_BUTTON,
     ACCESS_FEEDBACK_BUTTON,
     ACCESS_REQUEST_BUTTON,
+    AUTOBOOK_BUTTON,
     CANCEL_BUTTON,
     MAIN_MENU_BUTTON,
+    TICKETS_BUTTON,
 )
 from bus_bot.drivers.telegram.middleware import (
     BannedUserMiddleware,
@@ -75,11 +80,20 @@ from bus_bot.drivers.telegram.routers import (
     notify,
     search,
     start,
+    tickets,
     track,
 )
 from bus_bot.drivers.telegram.texts import MessageCatalog
 from bus_bot.ports.atlas import AtlasUser, SavedPassenger
-from tests.fakes import FakeAtlasClient, FakeRideProvider, FixedClock, RecordingNotifier, make_profile, make_ride
+from tests.fakes import (
+    FakeAtlasClient,
+    FakeRideProvider,
+    FixedClock,
+    RecordingNotifier,
+    make_atlas_order,
+    make_profile,
+    make_ride,
+)
 
 
 @pytest.fixture
@@ -94,7 +108,21 @@ def bot_blueprint() -> Blueprint:
 
 @pytest.fixture
 def bot_dispatcher() -> Dispatcher:
-    for module in (access, admin, autobook, calendar, cities, confirm, fallback, menu, notify, search, start, track):
+    for module in (
+        access,
+        admin,
+        autobook,
+        calendar,
+        cities,
+        confirm,
+        fallback,
+        menu,
+        notify,
+        search,
+        start,
+        tickets,
+        track,
+    ):
         detach_router(module.router)
     dispatcher = Dispatcher(storage=MemoryStorage())
     dispatcher.update.outer_middleware(ContextMiddleware())
@@ -1924,3 +1952,211 @@ async def test_messages_have_no_reply_keyboard(
     await bot_user.send("/start")
     await bot_user.click(MenuCB(action="more").pack())
     assert not any(isinstance(message.reply_markup, ReplyKeyboardMarkup) for message in bot_chat.messages)
+
+
+async def test_tickets_access_visibility_and_list(
+    bot_user,
+    bot_chat,
+    app_container: Container,
+    atlas_client: FakeAtlasClient,
+) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    await _prepare_autobook(app_container, bot_user.user.id, enabled=False)
+    await bot_user.send(MAIN_MENU_BUTTON)
+    menu_message = bot_chat.messages[-1]
+    assert menu_message.reply_markup is not None
+    labels = [button.text for row in menu_message.reply_markup.inline_keyboard for button in row]
+    assert TICKETS_BUTTON not in labels
+    assert AUTOBOOK_BUTTON not in labels
+    await bot_user.send(TICKETS_BUTTON)
+    assert any("недоступны" in text for text in _texts(bot_chat))
+    assert "list_orders" not in atlas_client.calls
+
+    await _prepare_autobook(app_container, bot_user.user.id, enabled=True)
+    order = make_atlas_order("order-1")
+    atlas_client.orders = [order]
+    atlas_client.order_details = {"order-1": order}
+    await bot_user.send(MAIN_MENU_BUTTON)
+    menu_message = bot_chat.messages[-1]
+    assert menu_message.reply_markup is not None
+    labels = [button.text for row in menu_message.reply_markup.inline_keyboard for button in row]
+    assert TICKETS_BUTTON in labels
+    await bot_user.send(TICKETS_BUTTON)
+    assert any("Мои билеты" in text and "Витебск → Минск" in text and "6197792" in text for text in _texts(bot_chat))
+    list_message = bot_chat.messages[-1]
+    assert list_message.reply_markup is not None
+    list_buttons = [button.text for row in list_message.reply_markup.inline_keyboard for button in row]
+    assert "📜 История" in list_buttons
+    await bot_user.click(TicketsListCB(action="open", kind="h", offset=0).pack())
+    assert any("История пока пуста" in text for text in _texts(bot_chat))
+
+
+async def test_tickets_card_ride_and_cancel_flow(
+    bot_user,
+    bot_chat,
+    app_container: Container,
+    atlas_client: FakeAtlasClient,
+) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    await _prepare_autobook(app_container, bot_user.user.id)
+    order = make_atlas_order("order-1")
+    atlas_client.orders = [order]
+    atlas_client.order_details = {"order-1": order}
+    local_order = await app_container.db.auto_book_orders.create(
+        bot_user.user.id,
+        track_id=1,
+        atlas_order_id="order-1",
+        ride_id="ride-1",
+        status=AutoBookOrderStatus.BOOKED,
+        city_from="Витебск",
+        city_to="Минск",
+        travel_date=app_container.clock.today() + timedelta(days=1),
+        departure_time=time(4, 30),
+        passenger_name="Максим Бурлаков",
+        pickup_stop="ЖД Вокзал",
+        discharge_stop="Автовокзал",
+        price=13,
+        ticket_number="6197792",
+        error=None,
+        now=app_container.clock.now(),
+    )
+    await bot_user.send(TICKETS_BUTTON)
+    await bot_user.click(TicketsOrderCB(action="v", order_id="order-1").pack())
+    card = bot_chat.messages[-1]
+    assert card.text and "Заказ Atlasbus" in card.text and "Максим Бурлаков" in card.text
+    assert card.reply_markup is not None
+    card_buttons = [button.text for row in card.reply_markup.inline_keyboard for button in row]
+    assert "❌ Отменить бронь" in card_buttons
+    assert "🚌 Открыть заказ" in card_buttons
+    assert "🎫 Открыть билет" in card_buttons
+    assert "🚏 О рейсе" in card_buttons
+
+    await bot_user.click(TicketsOrderCB(action="r", order_id="order-1").pack())
+    ride_message = bot_chat.messages[-1]
+    assert ride_message.text and "О рейсе" in ride_message.text
+    assert "ЖД Вокзал" in ride_message.text
+    assert "Возврат по правилам перевозчика" in ride_message.text
+
+    await bot_user.click(TicketsOrderCB(action="v", order_id="order-1").pack())
+    await bot_user.click(TicketsOrderCB(action="c", order_id="order-1").pack())
+    confirm = bot_chat.messages[-1]
+    assert confirm.text and "Отменить бронь?" in confirm.text
+    assert "Возврат" in confirm.text and "13 BYN" in confirm.text
+    assert confirm.reply_markup is not None
+    confirm_buttons = [button.text for row in confirm.reply_markup.inline_keyboard for button in row]
+    assert "✅ Да, отменить" in confirm_buttons
+
+    await bot_user.click(TicketsOrderCB(action="y", order_id="order-1").pack())
+    assert atlas_client.canceled_orders == ["order-1"]
+    stored = await app_container.db.auto_book_orders.get(local_order.id)
+    assert stored is not None and stored.status is AutoBookOrderStatus.CANCELLED
+    final_message = bot_chat.messages[-1]
+    assert final_message.text and "Бронь отменена" in final_message.text and "Отменён" in final_message.text
+    assert final_message.reply_markup is not None
+    final_buttons = [button.text for row in final_message.reply_markup.inline_keyboard for button in row]
+    assert "❌ Отменить бронь" not in final_buttons
+
+
+async def test_tickets_hides_cancel_for_paid_order(
+    bot_user,
+    bot_chat,
+    app_container: Container,
+    atlas_client: FakeAtlasClient,
+) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    await _prepare_autobook(app_container, bot_user.user.id)
+    base = make_atlas_order("order-2")
+    paid_order = make_atlas_order(
+        "order-2",
+        payment_method="cash",
+        tickets=(replace(base.tickets[0], paid=13),),
+    )
+    atlas_client.orders = [paid_order]
+    atlas_client.order_details = {"order-2": paid_order}
+    await bot_user.send(TICKETS_BUTTON)
+    await bot_user.click(TicketsOrderCB(action="v", order_id="order-2").pack())
+    card = bot_chat.messages[-1]
+    assert card.reply_markup is not None
+    buttons = [button.text for row in card.reply_markup.inline_keyboard for button in row]
+    assert "❌ Отменить бронь" not in buttons
+    assert atlas_client.canceled_orders == []
+
+
+async def test_tickets_multi_ticket_cancel_flow(
+    bot_user,
+    bot_chat,
+    app_container: Container,
+    atlas_client: FakeAtlasClient,
+) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    await _prepare_autobook(app_container, bot_user.user.id)
+    base = make_atlas_order("order-3")
+    multi = make_atlas_order(
+        "order-3",
+        tickets=(base.tickets[0], replace(base.tickets[0], id="ims4:777", number="777")),
+    )
+    atlas_client.orders = [multi]
+    atlas_client.order_details = {"order-3": multi}
+    local_order = await app_container.db.auto_book_orders.create(
+        bot_user.user.id,
+        track_id=1,
+        atlas_order_id="order-3",
+        ride_id="ride-3",
+        status=AutoBookOrderStatus.BOOKED,
+        city_from="Витебск",
+        city_to="Минск",
+        travel_date=app_container.clock.today() + timedelta(days=1),
+        departure_time=time(4, 30),
+        passenger_name="Максим Бурлаков",
+        pickup_stop="ЖД Вокзал",
+        discharge_stop="Автовокзал",
+        price=13,
+        ticket_number="777",
+        error=None,
+        now=app_container.clock.now(),
+    )
+    await bot_user.send(TICKETS_BUTTON)
+    await bot_user.click(TicketsOrderCB(action="v", order_id="order-3").pack())
+    card = bot_chat.messages[-1]
+    assert card.reply_markup is not None
+    buttons = [button.text for row in card.reply_markup.inline_keyboard for button in row]
+    assert "❌ Отменить билет 1" in buttons
+    assert "❌ Отменить билет 2" in buttons
+    await bot_user.click(TicketsTicketCB(action="c", order_id="order-3", ticket_id="ims4:777").pack())
+    confirm = bot_chat.messages[-1]
+    assert confirm.text and "Отменить билет?" in confirm.text
+    await bot_user.click(TicketsTicketCB(action="y", order_id="order-3", ticket_id="ims4:777").pack())
+    assert atlas_client.canceled_tickets == ["ims4:777"]
+    stored = await app_container.db.auto_book_orders.get(local_order.id)
+    assert stored is not None and stored.status is AutoBookOrderStatus.CANCELLED
+
+
+async def test_tickets_expired_session_relinks_and_returns_to_tickets(
+    bot_user,
+    bot_chat,
+    app_container: Container,
+    atlas_client: FakeAtlasClient,
+) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    await _prepare_autobook(app_container, bot_user.user.id)
+    atlas_client.user = AtlasUser(atlas_user_id=1, phone="375291234567")
+    order = make_atlas_order("order-1")
+    atlas_client.orders = [order]
+    atlas_client.order_details = {"order-1": order}
+    atlas_client.refresh_error = AtlasSessionExpiredError("expired")
+    await bot_user.send(TICKETS_BUTTON)
+    assert any("Сессия Atlasbus истекла" in text for text in _texts(bot_chat))
+    account = await app_container.db.atlas_accounts.get(bot_user.user.id)
+    assert account is not None and account.status is AtlasAccountStatus.EXPIRED
+    expired_message = bot_chat.messages[-1]
+    assert expired_message.reply_markup is not None
+    buttons = [button.text for row in expired_message.reply_markup.inline_keyboard for button in row]
+    assert "🔄 Войти заново" in buttons
+
+    atlas_client.refresh_error = None
+    await bot_user.click(AtlasCB(action="relink_tickets").pack())
+    assert any("+375291234567" in text for text in _texts(bot_chat))
+    await bot_user.send("1234")
+    assert any("Мои билеты" in text for text in _texts(bot_chat))
+    account = await app_container.db.atlas_accounts.get(bot_user.user.id)
+    assert account is not None and account.status is AtlasAccountStatus.ACTIVE

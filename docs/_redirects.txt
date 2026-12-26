@@ -1,0 +1,3 @@
+# Redirects for removed documentation URLs.
+# One line per redirect: old URL -> new URL
+# The check compares docs/_urls.txt with the current pages and anchors.

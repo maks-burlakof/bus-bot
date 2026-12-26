@@ -89,21 +89,22 @@ class RegisterUserUseCase:
             return RegisterOutcome(RegisterResult.REGISTERED, user, created)
 
     async def _register_admin(self, profile: TelegramProfile, now: datetime) -> RegisterOutcome:
-        user = await self._db.users.get(profile.user_id)
-        created = user is None
-        if user is None:
-            user = await self._db.users.create(
-                profile,
-                role=UserRole.ADMIN,
-                timezone=self._default_timezone,
-                now=now,
-            )
-        else:
-            user = await self._db.users.update_profile(profile, now) or user
-            activated = await self._db.users.set_active(profile.user_id, True, now)
-            user = activated or user
-        await self._close_pending_request(profile.user_id, now)
-        return RegisterOutcome(RegisterResult.REGISTERED, user, created)
+        async with self._db.transaction():
+            user = await self._db.users.get(profile.user_id)
+            created = user is None
+            if user is None:
+                user = await self._db.users.create(
+                    profile,
+                    role=UserRole.ADMIN,
+                    timezone=self._default_timezone,
+                    now=now,
+                )
+            else:
+                user = await self._db.users.update_profile(profile, now) or user
+                activated = await self._db.users.set_active(profile.user_id, True, now)
+                user = activated or user
+            await self._close_pending_request(profile.user_id, now)
+            return RegisterOutcome(RegisterResult.REGISTERED, user, created)
 
     async def _close_pending_request(self, user_id: int, now: datetime) -> None:
         pending = await self._db.access_requests.get_pending(user_id)
@@ -141,15 +142,16 @@ class GenerateInviteCodesUseCase:
         creator = created_by
         if creator is not None and await self._db.users.get(creator) is None:
             creator = None
-        if prune:
-            await self._db.invites.clear()
-        generated: list[str] = []
-        while len(generated) < count:
-            code = "-".join(_RNG.sample(INVITE_WORDS, _WORDS_PER_CODE))
-            if code not in generated and await self._db.invites.get(code) is None:
-                generated.append(code)
-        await self._db.invites.create_many(generated, created_by=creator, now=now)
-        return generated
+        async with self._db.transaction():
+            if prune:
+                await self._db.invites.clear()
+            generated: list[str] = []
+            while len(generated) < count:
+                code = "-".join(_RNG.sample(INVITE_WORDS, _WORDS_PER_CODE))
+                if code not in generated and await self._db.invites.get(code) is None:
+                    generated.append(code)
+            await self._db.invites.create_many(generated, created_by=creator, now=now)
+            return generated
 
 
 class ListInviteCodesUseCase:

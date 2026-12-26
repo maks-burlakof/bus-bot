@@ -94,3 +94,20 @@ class ConfirmCB(CallbackData, prefix="confirm"):
     action: str
     user_id: int = 0
     page: int = 0
+
+
+class TicketsListCB(CallbackData, prefix="tl"):
+    action: str
+    kind: str = "u"
+    offset: int = 0
+
+
+class TicketsOrderCB(CallbackData, prefix="to"):
+    action: str
+    order_id: str
+
+
+class TicketsTicketCB(CallbackData, prefix="tt", sep="|"):
+    action: str
+    order_id: str
+    ticket_id: str

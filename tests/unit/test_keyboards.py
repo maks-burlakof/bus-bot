@@ -34,6 +34,7 @@ from bus_bot.drivers.telegram.keyboards import (
     ACCESS_REQUEST_BUTTON,
     AUTOBOOK_BUTTON,
     CANCEL_BUTTON,
+    TICKETS_BUTTON,
     access_keyboard,
     access_request_keyboard,
     access_requests_keyboard,
@@ -145,6 +146,7 @@ def test_main_keyboards() -> None:
         "🔔 Напоминания",
         "🔎 Найти рейс",
         "⭐ Избранное",
+        TICKETS_BUTTON,
         AUTOBOOK_BUTTON,
         "⚙️ Ещё",
     ]
@@ -172,9 +174,10 @@ def test_main_keyboards() -> None:
     ]
     assert inline_regular_rows[-1] == ["⚙️ Ещё"]
     assert inline_admin_rows[-2:] == [["⚙️ Ещё"], ["🛠 Админ"]]
-    assert inline_autobook_rows[-1] == [AUTOBOOK_BUTTON, "⚙️ Ещё"]
-    assert inline_autobook_admin_rows[-2:] == [
-        [AUTOBOOK_BUTTON, "⚙️ Ещё"],
+    assert inline_autobook_rows[-2:] == [[TICKETS_BUTTON, AUTOBOOK_BUTTON], ["⚙️ Ещё"]]
+    assert inline_autobook_admin_rows[-3:] == [
+        [TICKETS_BUTTON, AUTOBOOK_BUTTON],
+        ["⚙️ Ещё"],
         ["🛠 Админ"],
     ]
 

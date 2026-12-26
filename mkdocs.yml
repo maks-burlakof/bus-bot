@@ -1,0 +1,68 @@
+site_name: Bus Bot
+site_description: Developer and operator documentation for the Bus Bot Telegram application.
+repo_url: https://github.com/maks-burlakof/bus-bot
+edit_uri: edit/main/docs/
+
+docs_dir: docs
+
+theme:
+  name: material
+  language: en
+  features:
+    - navigation.sections
+    - navigation.top
+    - content.code.copy
+    - content.action.edit
+    - search.suggest
+    - search.highlight
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+
+plugins:
+  - search
+
+nav:
+  - "Quick start: Docker Compose": index.md
+  - "Quick start: Local development": quickstart/local-development.md
+  - Learn:
+      - How Bus Bot works: learn/index.md
+      - Architecture: learn/architecture.md
+      - Users and access: learn/users-and-access.md
+      - Ride search: learn/ride-search.md
+      - Tracking and reminders: learn/tracking-and-reminders.md
+      - Auto-book: auto-book.md
+      - My tickets: learn/my-tickets.md
+      - Logging: learn/logging.md
+      - Admin and feedback: learn/admin.md
+  - Guides:
+      - Configure the bot: guides/configure-the-bot.md
+      - Run tests and type checks: guides/run-tests-and-checks.md
+      - Run with MongoDB: guides/run-with-mongodb.md
+      - Migrate a legacy database: guides/migrate-legacy-database.md
+      - Add a database migration: guides/add-database-migration.md
+      - Add a Telegram flow: guides/add-telegram-flow.md
+      - Add a ride provider: guides/add-ride-provider.md
+      - Run jobs and debug logs: guides/run-jobs-and-debug-logs.md
+      - Deploy and upgrade: guides/deploy-and-upgrade.md
+      - Release a version: guides/release-a-version.md
+      - Run the live Telegram smoke test: guides/live-smoke-test.md
+  - Reference:
+      - Configuration: reference/configuration.md
+      - CLI commands: reference/cli.md
+      - Telegram commands: reference/telegram.md
+      - Data model: reference/data-model.md
+      - Glossary: reference/glossary.md

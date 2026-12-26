@@ -12,7 +12,7 @@ from bus_bot.use_cases.feedback import (
     SubmitFeedbackUseCase,
     validate_feedback_text,
 )
-from bus_bot.use_cases.invites import GenerateInviteCodesUseCase, ListInviteCodesUseCase
+from bus_bot.use_cases.invites import GenerateInviteCodesUseCase, ListInviteCodesUseCase, RegisterUserUseCase
 from bus_bot.use_cases.system import (
     GetSystemStatusUseCase,
     InitializeSystemUseCase,
@@ -63,6 +63,23 @@ async def test_generate_invite_codes_rejects_bad_count(
         await use_case(created_by=None, count=0)
     with pytest.raises(ValueError):
         await use_case(created_by=None, count=101)
+
+
+async def test_register_admin_twice_updates_profile(db: SqliteDatabase, clock: FixedClock) -> None:
+    use_case = RegisterUserUseCase(
+        db,
+        clock,
+        admin_chat_id=999999,
+        default_timezone="Europe/Minsk",
+    )
+    profile = make_profile(user_id=999999, chat_id=999999, username="admin")
+    first = await use_case(profile, "")
+    assert first.created and first.user is not None and first.user.role is UserRole.ADMIN
+    await db.users.set_active(profile.user_id, False, clock.now())
+    updated = make_profile(user_id=999999, chat_id=999999, username="admin2")
+    second = await use_case(updated, "")
+    assert not second.created and second.user is not None
+    assert second.user.username == "admin2" and second.user.is_active
 
 
 async def test_send_announcement(

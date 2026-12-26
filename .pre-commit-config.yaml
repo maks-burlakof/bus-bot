@@ -31,3 +31,9 @@ repos:
         language: system
         pass_filenames: false
         stages: [pre-push]
+      - id: docs-check
+        name: docs-check
+        entry: uv run python scripts/check_docs.py
+        language: system
+        pass_filenames: false
+        files: '^(docs/|mkdocs\.yml$|README\.md$|GLOSSARY\.md$|AGENTS\.md$|scripts/check_docs\.py$|src/bus_bot/config/settings\.py$|src/bus_bot/drivers/telegram/routers/.*\.py$|src/bus_bot/adapters/db/migrations\.py$|pyproject\.toml$)'

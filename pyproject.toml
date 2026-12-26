@@ -19,7 +19,7 @@ dependencies = [
     "python-dotenv>=1.2,<2",
     "structlog>=26,<27",
     "tzdata>=2026.6",
-    "pymongo>=4.15,<5",
+    "pymongo>=4.17,<5",
     "cryptography>=46,<47",
 ]
 
@@ -38,6 +38,10 @@ dev = [
     "pytest-asyncio>=1.5,<2",
     "pytest-cov>=7.1,<8",
     "ruff>=0.17,<1",
+]
+docs = [
+    "mkdocs>=1.6,<2",
+    "mkdocs-material>=9.7,<10",
 ]
 smoke = ["telethon>=1.42,<2"]
 

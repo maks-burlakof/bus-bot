@@ -672,9 +672,14 @@ async def test_admin_autobook_settings_disable_excess_tracks(
 
     outcome = await use_case(profile.user_id, enabled=False, limit=1)
     assert outcome is not None
-    assert outcome.disabled_track_ids == (tracks[0].id,)
+    assert outcome.disabled_track_ids == ()
     first = await db.tracks.get(tracks[0].id)
-    assert first is not None and not first.auto_book
+    assert first is not None and first.auto_book
+    restored = await use_case(profile.user_id, enabled=True, limit=1)
+    assert restored is not None
+    assert restored.disabled_track_ids == ()
+    first = await db.tracks.get(tracks[0].id)
+    assert first is not None and first.auto_book
     assert await use_case(999999, enabled=True, limit=1) is None
 
 
