@@ -96,19 +96,24 @@ jobs:
           git add pyproject.toml uv.lock
           git commit -m "chore: release ${TAG}"
           git push origin "${branch}"
+          head_sha=$(git rev-parse HEAD)
           pr_url=$(gh pr create \
             --base main \
             --head "${branch}" \
             --title "chore: release ${TAG}" \
             --body "Automated release ${TAG}.")
-          checks=0
-          for _ in $(seq 1 60); do
-            checks=$(gh pr view "${pr_url}" --json statusCheckRollup --jq '.statusCheckRollup | length')
-            [ "${checks}" -gt 0 ] && break
+          # Pull-request CI runs for bot-created PRs can wait for manual
+          # approval; validate the release branch with workflow_dispatch
+          # instead and merge after that run succeeds.
+          gh workflow run ci.yml --ref "${branch}"
+          run_id=""
+          for _ in $(seq 1 30); do
+            run_id=$(gh run list --workflow=ci.yml --commit "${head_sha}" --event=workflow_dispatch --json databaseId --jq '.[0].databaseId // empty')
+            [ -n "${run_id}" ] && break
             sleep 5
           done
-          test "${checks}" -gt 0
-          gh pr checks "${pr_url}" --watch --interval 10
+          test -n "${run_id}"
+          gh run watch "${run_id}" --exit-status
           gh pr merge "${pr_url}" --rebase
           echo "url=${pr_url}" >> "$GITHUB_OUTPUT"
           echo "branch=${branch}" >> "$GITHUB_OUTPUT"
