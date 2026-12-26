@@ -66,7 +66,10 @@ uv run --group docs mkdocs build --strict
 
 The checks cover documentation links, anchors, configuration and CLI reference
 coverage, Telegram command coverage, code blocks, and the published URL list.
-See [Architecture](../learn/architecture.md) and
+On every push to `main`, the `Docs` workflow runs the same checks, builds the
+site with `mkdocs build --strict`, and deploys it to GitHub Pages at
+<https://maks-burlakof.github.io/bus-bot/>. See
+[Architecture](../learn/architecture.md) and
 [Guide to adding a database migration](add-database-migration.md) for where
 tests fit in the codebase.
 
