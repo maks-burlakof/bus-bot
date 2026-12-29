@@ -6,6 +6,8 @@ from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
 
 from bus_bot.domain.models import (
+    AccessRequest,
+    AccessRequestStatus,
     NotifyStatus,
     NotifySubscription,
     SystemState,
@@ -16,6 +18,8 @@ from bus_bot.domain.models import (
     UserRole,
 )
 from bus_bot.drivers.telegram.helpers import (
+    format_access_history_entry,
+    format_access_history_page,
     format_admin_user_settings,
     format_database_view,
     format_notify_list,
@@ -208,3 +212,29 @@ def test_lists() -> None:
     assert "Отслеживаемые даты" in format_notify_list([subscription], catalog)
     assert "Твои маршрутки" in format_track_list([TrackedRideView(_track(), 1)], catalog)
     assert "Витебск → Минск" in format_track_list([TrackedRideView(_track(), 1)], catalog)
+
+
+def test_format_access_history() -> None:
+    catalog = MessageCatalog(random.Random(0))
+    tz = ZoneInfo("Europe/Minsk")
+    request = AccessRequest(
+        id=1,
+        user_id=1001,
+        status=AccessRequestStatus.REJECTED,
+        created_at=NOW,
+        decided_at=NOW,
+        decided_by=999,
+    )
+    entry = format_access_history_entry(request, _user(active=False), catalog, timezone=tz)
+    assert "Отклонена" in entry
+    assert "Test User" in entry
+    assert "1001" in entry
+    assert "админ <code>999</code>" in entry
+    page = format_access_history_page(entry, total=1, page=0, total_pages=1)
+    assert "История заявок" in page
+    assert "Записей: 1" in page
+    assert format_access_history_entry(request, None, catalog, timezone=tz, is_banned=True).count("🚫") == 1
+    active = format_access_history_entry(request, _user(active=True), catalog, timezone=tz)
+    assert "уже получил доступ" in active
+    empty = format_access_history_page("", total=0, page=0, total_pages=1)
+    assert "ещё не было" in empty

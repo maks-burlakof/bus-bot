@@ -126,6 +126,60 @@ def format_access_request(
     return catalog.get("access_admin_request") % (displayed, request.user_id, username)
 
 
+def format_access_history_entry(
+    request: AccessRequest,
+    user: User | None,
+    catalog: MessageCatalog,
+    *,
+    timezone: ZoneInfo,
+    is_banned: bool = False,
+) -> str:
+    if user is None:
+        displayed = str(request.user_id)
+        username = "—"
+    else:
+        displayed = user.display_name
+        username = f"@{user.username}" if user.username else "—"
+    status_key = {
+        AccessRequestStatus.APPROVED: "access_history_approved",
+        AccessRequestStatus.REJECTED: "access_history_rejected",
+        AccessRequestStatus.BANNED: "access_history_banned",
+    }.get(request.status, "access_history_rejected")
+    created = _format_history_time(request.created_at, timezone)
+    decided = _format_history_time(request.decided_at, timezone) if request.decided_at is not None else "—"
+    lines = [
+        f"{catalog.get(status_key)} · {escape(displayed)} · <code>{request.user_id}</code> · {escape(username)}",
+        f"создана {created} · решение {decided}",
+    ]
+    if request.decided_by is not None:
+        lines[-1] += f" · админ <code>{request.decided_by}</code>"
+    if is_banned:
+        lines.append(f"🚫 {catalog.get('access_history_revoked')}")
+    elif request.status is AccessRequestStatus.REJECTED and user is not None and user.is_active:
+        lines.append(f"♻️ {catalog.get('access_history_active_now')}")
+    return "\n".join(lines)
+
+
+def _format_history_time(value: datetime, timezone: ZoneInfo) -> str:
+    return value.astimezone(timezone).strftime("%d.%m.%Y %H:%M")
+
+
+def format_access_history_page(
+    body: str,
+    *,
+    total: int,
+    page: int,
+    total_pages: int,
+) -> str:
+    header = "📜 <b>История заявок</b>"
+    if total_pages > 1:
+        header += f" · <i>стр. {page + 1}/{total_pages}</i>"
+    header += f"\nЗаписей: {total}"
+    if not body:
+        return header + "\n\nРешений по заявкам ещё не было."
+    return header + "\n\n" + body
+
+
 async def ensure_active_callback(callback: CallbackQuery, container: Container) -> bool:
     if await container.is_user_active(callback.from_user.id):
         return True

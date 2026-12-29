@@ -18,6 +18,7 @@ from bus_bot.domain.models import (
 )
 from bus_bot.drivers.telegram.callbacks import (
     AccessCB,
+    AccessHistoryCB,
     AccessMenuCB,
     AdminCB,
     AdminUserCB,
@@ -904,7 +905,7 @@ def access_requests_keyboard(entries: list[tuple[int, str]]) -> InlineKeyboardMa
     for request_id, label in entries:
         builder.row(
             InlineKeyboardButton(
-                text=f"✅ {label}",
+                text=f"✅ {label}"[:64],
                 callback_data=AccessCB(action="approve", request_id=request_id).pack(),
             ),
             InlineKeyboardButton(
@@ -918,8 +919,54 @@ def access_requests_keyboard(entries: list[tuple[int, str]]) -> InlineKeyboardMa
         )
     builder.row(
         InlineKeyboardButton(
+            text="🕘 Просмотр истории",
+            callback_data=AdminCB(action="access_history").pack(),
+        )
+    )
+    builder.row(
+        InlineKeyboardButton(
             text="← Назад",
             callback_data=MenuCB(action="admin").pack(),
+        )
+    )
+    return builder.as_markup()
+
+
+def access_history_keyboard(
+    entries: list[tuple[int, str]],
+    *,
+    page: int = 0,
+    total_pages: int = 1,
+) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    for request_id, label in entries:
+        builder.row(
+            InlineKeyboardButton(
+                text=f"✅ Одобрить {label}"[:64],
+                callback_data=AccessHistoryCB(action="approve", request_id=request_id, page=page).pack(),
+            )
+        )
+    navigation: list[InlineKeyboardButton] = []
+    if page > 0:
+        navigation.append(
+            InlineKeyboardButton(
+                text="◀️",
+                callback_data=AdminCB(action="access_history", page=page - 1).pack(),
+            )
+        )
+    if page < total_pages - 1:
+        navigation.append(
+            InlineKeyboardButton(
+                text="▶️",
+                callback_data=AdminCB(action="access_history", page=page + 1).pack(),
+            )
+        )
+    if navigation:
+        builder.row(*navigation)
+    builder.row(
+        InlineKeyboardButton(
+            text="← К заявкам",
+            callback_data=AdminCB(action="access").pack(),
         )
     )
     return builder.as_markup()

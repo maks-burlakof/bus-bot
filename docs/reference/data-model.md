@@ -74,7 +74,9 @@ Sent admin announcements: non-empty `text`, `created_by`, `created_at`,
 
 Access requests: `user_id`, `status` (`pending`, `approved`, `rejected`,
 `banned`), `created_at`, `decided_at`, and `decided_by`. A partial unique index
-allows one pending request per user. Learn:
+allows one pending request per user. Decided requests are kept as history;
+approving a rejected request changes its status to `approved` and refreshes
+`decided_at` and `decided_by`. Learn:
 [Access request](../learn/users-and-access.md#access-request).
 
 ## banned_users
