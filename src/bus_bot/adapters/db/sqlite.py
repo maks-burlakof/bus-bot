@@ -631,6 +631,13 @@ class SqliteAccessRequestRepository:
         )
         return [_access_from_row(row) for row in rows]
 
+    async def list_history(self) -> list[AccessRequest]:
+        rows = await self._db.fetch_all(
+            f"SELECT {_ACCESS_COLUMNS} FROM access_requests WHERE status != 'pending' "
+            "ORDER BY COALESCE(decided_at, created_at) DESC, id DESC",
+        )
+        return [_access_from_row(row) for row in rows]
+
     async def create(self, user_id: int, now: datetime) -> AccessRequest:
         await self._db.execute(
             "INSERT OR IGNORE INTO access_requests (user_id, status, created_at) VALUES (?, 'pending', ?)",
@@ -651,6 +658,21 @@ class SqliteAccessRequestRepository:
         count = await self._db.execute_rowcount(
             "UPDATE access_requests SET status = ?, decided_at = ?, decided_by = ? WHERE id = ? AND status = 'pending'",
             (status.value, _iso(now), decided_by, request_id),
+        )
+        if count == 0:
+            return None
+        return await self.get(request_id)
+
+    async def approve_rejected(
+        self,
+        request_id: int,
+        decided_by: int | None,
+        now: datetime,
+    ) -> AccessRequest | None:
+        count = await self._db.execute_rowcount(
+            "UPDATE access_requests SET status = 'approved', decided_at = ?, decided_by = ? "
+            "WHERE id = ? AND status = 'rejected'",
+            (_iso(now), decided_by, request_id),
         )
         if count == 0:
             return None

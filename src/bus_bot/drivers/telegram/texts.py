@@ -128,6 +128,14 @@ STATIC_MESSAGES: dict[str, tuple[str, ...]] = {
     "access_admin_banned": ("\n\n⛔️ Доступ запрещён, пользователь заблокирован",),
     "access_requests_none": ("Новых заявок на доступ нет. Тишина и покой 😌",),
     "access_requests_header": ("📨 Заявки на доступ:",),
+    "access_history_none": ("История заявок пуста. Решений по заявкам ещё не было.",),
+    "access_history_approved": ("✅ Одобрена",),
+    "access_history_rejected": ("❌ Отклонена",),
+    "access_history_banned": ("⛔️ Забанен",),
+    "access_history_already": ("Заявка уже не в статусе «отклонена».",),
+    "access_history_active": ("У пользователя уже есть доступ.",),
+    "access_history_active_now": ("Пользователь уже получил доступ другим способом.",),
+    "access_history_revoked": ("Пользователь забанен — сначала разбань его в карточке пользователя.",),
     "register_request": ("📧 Отправь свой пригласительный код",),
     "code_entry_request": (
         "Кидай свой пригласительный код.\nОн выглядит примерно так: `пиво-маршрутка-пятница`.\n\n"

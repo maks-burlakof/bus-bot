@@ -16,6 +16,7 @@ from bus_bot.domain.models import (
 )
 from bus_bot.drivers.telegram.callbacks import (
     AccessCB,
+    AccessHistoryCB,
     AccessMenuCB,
     AdminCB,
     AdminUserCB,
@@ -35,6 +36,7 @@ from bus_bot.drivers.telegram.keyboards import (
     AUTOBOOK_BUTTON,
     CANCEL_BUTTON,
     TICKETS_BUTTON,
+    access_history_keyboard,
     access_keyboard,
     access_request_keyboard,
     access_requests_keyboard,
@@ -322,7 +324,32 @@ def test_admin_keyboards() -> None:
     assert db_keyboard(full=False).inline_keyboard
     assert db_keyboard(full=True).inline_keyboard
     assert invites_keyboard().inline_keyboard
-    assert access_requests_keyboard([(1, "Test")]).inline_keyboard
+    requests_keyboard = access_requests_keyboard([(1, "Test")])
+    requests_buttons = [button.text for row in requests_keyboard.inline_keyboard for button in row]
+    assert "🕘 Просмотр истории" in requests_buttons
+    history_callback = next(
+        AdminCB.unpack(button.callback_data or "")
+        for row in requests_keyboard.inline_keyboard
+        for button in row
+        if button.text == "🕘 Просмотр истории"
+    )
+    assert history_callback.action == "access_history"
+
+    history_keyboard = access_history_keyboard([(5, "User")], page=1, total_pages=3)
+    history_buttons = [button.text for row in history_keyboard.inline_keyboard for button in row]
+    assert "✅ Одобрить User" in history_buttons
+    approve_callback = AccessHistoryCB.unpack(history_keyboard.inline_keyboard[0][0].callback_data or "")
+    assert (approve_callback.action, approve_callback.request_id, approve_callback.page) == ("approve", 5, 1)
+    history_callbacks = [
+        button.callback_data for row in history_keyboard.inline_keyboard for button in row if button.callback_data
+    ]
+    unpacked = [AdminCB.unpack(item) for item in history_callbacks if item.startswith("admin:")]
+    assert ("access_history", 0) in {(item.action, item.page) for item in unpacked}
+    assert ("access_history", 2) in {(item.action, item.page) for item in unpacked}
+    assert ("access", 0) in {(item.action, item.page) for item in unpacked}
+
+    empty_history = access_history_keyboard([], page=0, total_pages=1)
+    assert [button.text for row in empty_history.inline_keyboard for button in row] == ["← К заявкам"]
     assert track_test_keyboard().inline_keyboard
     assert users_keyboard(0, 1).inline_keyboard
     paged = users_keyboard(1, 3, [(700001, "User One")])

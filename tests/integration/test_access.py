@@ -7,6 +7,7 @@ from bus_bot.domain.models import AccessRequestStatus, UserRole
 from bus_bot.use_cases.access import (
     AccessDecision,
     AccessRequestResult,
+    ListAccessHistoryUseCase,
     RequestAccessUseCase,
     ResolveAccessRequestUseCase,
 )
@@ -194,3 +195,93 @@ async def test_admin_is_always_active_and_cannot_be_banned(
     assert await IsUserActiveUseCase(db, admin_chat_id=999999)(999999)
     assert await BanUserUseCase(db, clock, admin_chat_id=999999)(999999) is None
     assert await IsUserActiveUseCase(db, admin_chat_id=999999)(999999)
+
+
+async def test_history_lists_decided_requests_newest_first(
+    db: SqliteDatabase,
+    clock: FixedClock,
+    notifier: RecordingNotifier,
+) -> None:
+    await _inactive_user(db, clock, user_id=6001)
+    await _inactive_user(db, clock, user_id=6002)
+    first = (await RequestAccessUseCase(db, clock, notifier)(6001)).request
+    assert first is not None
+    second = (await RequestAccessUseCase(db, clock, notifier)(6002)).request
+    assert second is not None
+    history = ListAccessHistoryUseCase(db)
+    assert await history() == []
+
+    resolve = ResolveAccessRequestUseCase(db, clock)
+    await resolve.reject(first.id, 999)
+    clock.set(clock.now() + timedelta(minutes=5))
+    await resolve.approve(second.id, 999)
+    entries = await history()
+    assert [item.request.id for item in entries] == [second.id, first.id]
+    assert [item.request.status for item in entries] == [
+        AccessRequestStatus.APPROVED,
+        AccessRequestStatus.REJECTED,
+    ]
+    assert entries[1].user is not None and entries[1].user.user_id == 6001
+    assert not any(item.is_banned for item in entries)
+
+
+async def test_approve_rejected_activates_user_and_closes_pending(
+    db: SqliteDatabase,
+    clock: FixedClock,
+    notifier: RecordingNotifier,
+) -> None:
+    await _inactive_user(db, clock, user_id=6003)
+    request = (await RequestAccessUseCase(db, clock, notifier)(6003)).request
+    assert request is not None
+    resolve = ResolveAccessRequestUseCase(db, clock)
+    assert (await resolve.reject(request.id, 999)).decision is AccessDecision.REJECTED
+
+    clock.set(clock.now() + timedelta(minutes=11))
+    pending = (await RequestAccessUseCase(db, clock, notifier)(6003)).request
+    assert pending is not None and pending.id != request.id
+
+    outcome = await resolve.approve_rejected(request.id, 777)
+    assert outcome.decision is AccessDecision.APPROVED
+    assert outcome.request is not None and outcome.request.status is AccessRequestStatus.APPROVED
+    assert outcome.request.decided_by == 777
+    assert outcome.user is not None and outcome.user.is_active
+    user = await db.users.get(6003)
+    assert user is not None and user.is_active
+    updated_pending = await db.access_requests.get(pending.id)
+    assert updated_pending is not None and updated_pending.status is AccessRequestStatus.APPROVED
+    assert await db.access_requests.list_pending() == []
+
+    again = await resolve.approve_rejected(request.id, 777)
+    assert again.decision is AccessDecision.NOT_REJECTED
+
+
+async def test_approve_rejected_edge_cases(
+    db: SqliteDatabase,
+    clock: FixedClock,
+    notifier: RecordingNotifier,
+) -> None:
+    resolve = ResolveAccessRequestUseCase(db, clock)
+    assert (await resolve.approve_rejected(999, 777)).decision is AccessDecision.NOT_FOUND
+
+    await _inactive_user(db, clock, user_id=6004)
+    pending = (await RequestAccessUseCase(db, clock, notifier)(6004)).request
+    assert pending is not None
+    assert (await resolve.approve_rejected(pending.id, 777)).decision is AccessDecision.NOT_REJECTED
+
+    await resolve.reject(pending.id, 999)
+    await db.banned_users.add(6004, banned_by=999, now=clock.now())
+    assert (await resolve.approve_rejected(pending.id, 777)).decision is AccessDecision.FORBIDDEN
+
+    await _inactive_user(db, clock, user_id=6005)
+    active_request = (await RequestAccessUseCase(db, clock, notifier)(6005)).request
+    assert active_request is not None
+    await resolve.reject(active_request.id, 999)
+    await db.users.set_active(6005, True, clock.now())
+    assert (await resolve.approve_rejected(active_request.id, 777)).decision is AccessDecision.ALREADY_ACTIVE
+
+    admin = make_profile(user_id=999999, chat_id=999999)
+    start = StartUserUseCase(db, clock, admin_chat_id=999999, default_timezone="Europe/Minsk")
+    await start(admin)
+    admin_request = await db.access_requests.create(admin.user_id, clock.now())
+    await db.access_requests.decide(admin_request.id, AccessRequestStatus.REJECTED, 999, clock.now())
+    assert (await resolve.approve_rejected(admin_request.id, admin.user_id)).decision is AccessDecision.FORBIDDEN

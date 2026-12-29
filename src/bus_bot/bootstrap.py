@@ -27,7 +27,7 @@ from bus_bot.drivers.telegram.texts import MessageCatalog
 from bus_bot.ports.atlas import AtlasClient
 from bus_bot.ports.database import Database
 from bus_bot.ports.security import TokenCipher
-from bus_bot.use_cases.access import RequestAccessUseCase, ResolveAccessRequestUseCase
+from bus_bot.use_cases.access import ListAccessHistoryUseCase, RequestAccessUseCase, ResolveAccessRequestUseCase
 from bus_bot.use_cases.announcements import SendAnnouncementUseCase
 from bus_bot.use_cases.atlas_auth import (
     GetAtlasIdTokenUseCase,
@@ -163,6 +163,7 @@ class Container:
         self.set_autobook_settings = SetAutoBookSettingsUseCase(db, clock)
         self.request_access = RequestAccessUseCase(db, clock, notifier)
         self.resolve_access = ResolveAccessRequestUseCase(db, clock)
+        self.list_access_history = ListAccessHistoryUseCase(db)
         self.statistics = GetStatisticsUseCase(db)
         self.user_overview = GetUserOverviewUseCase(db)
         self.register_user = RegisterUserUseCase(

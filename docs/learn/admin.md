@@ -11,7 +11,9 @@ The **Admin panel** is the `🛠 Админ` entry in the main menu of an
 contains:
 
 - **Users** — active, inactive, and banned users with per-user settings;
-- **Access requests** — pending requests with approve, reject, and ban buttons;
+- **Access requests** — pending requests with approve, reject, and ban buttons,
+  plus the «🕘 Просмотр истории» screen for decided requests where a rejected
+  request can be approved later;
 - **Invite codes** — list, create ten codes, or recreate all codes;
 - **Database view** — a read-only summary of users, active notify dates, and
   tracks;

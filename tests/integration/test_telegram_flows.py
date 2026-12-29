@@ -35,6 +35,7 @@ from bus_bot.domain.models import (
 )
 from bus_bot.drivers.telegram.callbacks import (
     AccessCB,
+    AccessHistoryCB,
     AccessMenuCB,
     AdminCB,
     AdminUserCB,
@@ -315,6 +316,67 @@ async def test_access_request_rejected_flow(
     stored = await anonymous_container.db.access_requests.get(request.id)
     assert stored is not None and stored.status.value == "rejected"
     assert any("не пустил" in text or "без доступа" in text for text in _texts(bot_chat))
+
+
+async def test_access_history_approves_rejected_request(
+    bot_user,
+    bot_chat,
+    bot_env,
+    anonymous_container: Container,
+) -> None:
+    await bot_user.send(ACCESS_REQUEST_BUTTON)
+    user_id = bot_user.user.id
+    request = await anonymous_container.db.access_requests.get_pending(user_id)
+    assert request is not None
+    admin = bot_env.user(999999).in_(999999)
+    admin_chat = bot_env.chat(999999)
+    await admin.click(AccessCB(action="reject", request_id=request.id).pack())
+    access_message = admin_chat.messages[-1]
+    assert access_message.reply_markup is not None
+    access_buttons = [button.text for row in access_message.reply_markup.inline_keyboard for button in row]
+    assert "🕘 Просмотр истории" in access_buttons
+
+    await admin.click(AdminCB(action="access_history").pack())
+    history_text = admin_chat.messages[-1].text
+    assert history_text is not None
+    assert "История заявок" in history_text
+    assert "Отклонена" in history_text
+    assert "Записей: 1" in history_text
+    history_message = admin_chat.messages[-1]
+    assert history_message.reply_markup is not None
+    history_buttons = [button.text for row in history_message.reply_markup.inline_keyboard for button in row]
+    assert any(text.startswith("✅ Одобрить") for text in history_buttons)
+
+    await admin.click(AccessHistoryCB(action="approve", request_id=request.id, page=0).pack())
+    user = await anonymous_container.db.users.get(user_id)
+    assert user is not None and user.is_active
+    stored = await anonymous_container.db.access_requests.get(request.id)
+    assert stored is not None and stored.status.value == "approved"
+    assert any("А вот и список" in text for text in _texts(bot_chat))
+    updated_text = admin_chat.messages[-1].text
+    assert updated_text is not None
+    assert "Одобрена" in updated_text
+
+
+async def test_access_history_empty(
+    bot_user,
+    bot_chat,
+    app_container: Container,
+) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    await bot_user.send("🛠 Админ")
+    await bot_user.click(AdminCB(action="access").pack())
+    access_message = bot_chat.messages[-1]
+    assert access_message.reply_markup is not None
+    access_buttons = [button.text for row in access_message.reply_markup.inline_keyboard for button in row]
+    assert "🕘 Просмотр истории" in access_buttons
+
+    await bot_user.click(AdminCB(action="access_history").pack())
+    assert any("История заявок пуста" in text for text in _texts(bot_chat))
+    history_message = bot_chat.messages[-1]
+    assert history_message.reply_markup is not None
+    history_buttons = [button.text for row in history_message.reply_markup.inline_keyboard for button in row]
+    assert "← К заявкам" in history_buttons
 
 
 async def test_access_request_banned_flow(

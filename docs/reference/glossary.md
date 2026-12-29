@@ -88,8 +88,9 @@ hyphens. _Avoid_: Invitation, token. Home:
 
 ## Access request
 
-A pending request from an unregistered user asking an administrator for access.
-_Avoid_: Application, application form. Home:
+A request from an unregistered user asking an administrator for access. Its
+status is `pending`, `approved`, `rejected`, or `banned`; decided requests stay
+in the access history. _Avoid_: Application, application form. Home:
 [Access request](../learn/users-and-access.md#access-request).
 
 ## Banned user

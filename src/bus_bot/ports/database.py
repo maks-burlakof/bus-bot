@@ -105,12 +105,21 @@ class AccessRequestRepository(Protocol):
 
     async def list_pending(self) -> list[AccessRequest]: ...
 
+    async def list_history(self) -> list[AccessRequest]: ...
+
     async def create(self, user_id: int, now: datetime) -> AccessRequest: ...
 
     async def decide(
         self,
         request_id: int,
         status: AccessRequestStatus,
+        decided_by: int | None,
+        now: datetime,
+    ) -> AccessRequest | None: ...
+
+    async def approve_rejected(
+        self,
+        request_id: int,
         decided_by: int | None,
         now: datetime,
     ) -> AccessRequest | None: ...

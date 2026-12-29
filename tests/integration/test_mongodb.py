@@ -75,6 +75,18 @@ async def test_mongodb_repositories() -> None:
             clock.now(),
         )
         assert decided is not None and decided.status is AccessRequestStatus.APPROVED
+        assert [item.id for item in await db.access_requests.list_history()] == [request.id]
+
+        rejected_request = await db.access_requests.create(profile.user_id, clock.now())
+        rejected = await db.access_requests.decide(
+            rejected_request.id,
+            AccessRequestStatus.REJECTED,
+            999,
+            clock.now(),
+        )
+        assert rejected is not None
+        approved_again = await db.access_requests.approve_rejected(rejected_request.id, 999, clock.now())
+        assert approved_again is not None and approved_again.status is AccessRequestStatus.APPROVED
         await db.banned_users.add(profile.user_id, banned_by=999, now=clock.now())
         assert await db.banned_users.get(profile.user_id) is not None
         assert await db.banned_users.remove(profile.user_id)

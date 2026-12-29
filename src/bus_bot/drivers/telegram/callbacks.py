@@ -85,6 +85,12 @@ class AccessCB(CallbackData, prefix="access"):
     request_id: int
 
 
+class AccessHistoryCB(CallbackData, prefix="ahist"):
+    action: str
+    request_id: int = 0
+    page: int = 0
+
+
 class AccessMenuCB(CallbackData, prefix="accessmenu"):
     action: str
 

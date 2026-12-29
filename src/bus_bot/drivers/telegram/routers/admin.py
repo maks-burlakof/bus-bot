@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import math
 from html import escape
 from typing import TYPE_CHECKING
 
@@ -12,10 +13,12 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message, ReplyKeyboardRemove
 
 from bus_bot.domain.constants import MAX_AUTO_BOOK_TRACK_LIMIT, MAX_NOTIFY_LIMIT, MAX_TRACK_LIMIT
-from bus_bot.domain.models import AtlasAccountStatus, User, UserRole
-from bus_bot.drivers.telegram.callbacks import AdminCB, AdminUserCB, LogsCB
+from bus_bot.domain.models import AccessRequestStatus, AtlasAccountStatus, User, UserRole
+from bus_bot.drivers.telegram.callbacks import AccessHistoryCB, AdminCB, AdminUserCB, LogsCB
 from bus_bot.drivers.telegram.helpers import (
     ensure_admin_callback,
+    format_access_history_entry,
+    format_access_history_page,
     format_access_request,
     format_admin_user_settings,
     format_database_view,
@@ -29,6 +32,7 @@ from bus_bot.drivers.telegram.helpers import (
     send_main_menu_to_chat,
 )
 from bus_bot.drivers.telegram.keyboards import (
+    access_history_keyboard,
     access_keyboard,
     access_requests_keyboard,
     admin_keyboard,
@@ -52,6 +56,7 @@ from bus_bot.drivers.telegram.screen import (
     state_screen_prompt,
 )
 from bus_bot.drivers.telegram.states import AnnouncementStates, ExitStates
+from bus_bot.use_cases.access import AccessDecision, AccessHistoryEntry
 from bus_bot.use_cases.logs import LOG_LEVELS
 from bus_bot.use_cases.users import AdminUserSummary
 
@@ -67,6 +72,7 @@ _USER_CONFIRM_LABELS = {
     "approve": "✅ Да, одобрить",
     "deny": "✅ Да, запретить доступ",
 }
+ACCESS_HISTORY_PER_PAGE = 6
 
 
 async def _safe_notify(
@@ -282,7 +288,7 @@ async def show_access_requests(target: Message | CallbackQuery, container: Conta
             target,
             container,
             container.catalog.get("access_requests_none"),
-            reply_markup=back_keyboard("admin"),
+            reply_markup=access_requests_keyboard([]),
             parse_mode=None,
         )
         return
@@ -300,6 +306,109 @@ async def show_access_requests(target: Message | CallbackQuery, container: Conta
         reply_markup=access_requests_keyboard(entries),
         parse_mode=None,
     )
+
+
+async def show_access_history(
+    target: Message | CallbackQuery,
+    container: Container,
+    *,
+    page: int = 0,
+) -> None:
+    history = await container.list_access_history()
+    total_pages = max(1, math.ceil(len(history) / ACCESS_HISTORY_PER_PAGE))
+    page = max(0, min(page, total_pages - 1))
+    start = page * ACCESS_HISTORY_PER_PAGE
+    page_items = history[start : start + ACCESS_HISTORY_PER_PAGE]
+    if not page_items:
+        await show_screen(
+            target,
+            container,
+            container.catalog.get("access_history_none"),
+            reply_markup=access_history_keyboard([], page=0, total_pages=1),
+            parse_mode=None,
+        )
+        return
+    timezone = container.settings.tz
+    parts = [
+        format_access_history_entry(
+            item.request,
+            item.user,
+            container.catalog,
+            timezone=timezone,
+            is_banned=item.is_banned,
+        )
+        for item in page_items
+    ]
+    page_entries = [
+        (item.request.id, _history_button_label(item)) for item in page_items if _can_approve_rejected(item)
+    ]
+    await show_screen(
+        target,
+        container,
+        format_access_history_page("\n\n".join(parts), total=len(history), page=page, total_pages=total_pages),
+        reply_markup=access_history_keyboard(page_entries, page=page, total_pages=total_pages),
+        parse_mode="HTML",
+    )
+
+
+def _can_approve_rejected(item: AccessHistoryEntry) -> bool:
+    user = item.user
+    return (
+        item.request.status is AccessRequestStatus.REJECTED
+        and user is not None
+        and not user.is_active
+        and not item.is_banned
+    )
+
+
+def _history_button_label(item: AccessHistoryEntry) -> str:
+    user = item.user
+    if user is None:
+        return str(item.request.user_id)[:24]
+    return user.display_name[:24]
+
+
+@router.callback_query(AccessHistoryCB.filter())
+async def access_history_callback(
+    callback: CallbackQuery,
+    callback_data: AccessHistoryCB,
+    container: Container,
+) -> None:
+    if not await ensure_admin_callback(callback, container):
+        return
+    if callback_data.action != "approve":
+        await callback.answer(container.catalog.get("no_records"))
+        return
+    outcome = await container.resolve_access.approve_rejected(
+        callback_data.request_id,
+        callback.from_user.id,
+    )
+    if outcome.decision is AccessDecision.FORBIDDEN:
+        await callback.answer(container.catalog.get("admin_user_unavailable"), show_alert=True)
+        return
+    if outcome.decision is not AccessDecision.APPROVED:
+        key = "no_records"
+        if outcome.decision is AccessDecision.ALREADY_ACTIVE:
+            key = "access_history_active"
+        elif outcome.decision is AccessDecision.NOT_REJECTED:
+            key = "access_history_already"
+        await callback.answer(container.catalog.get(key), show_alert=True)
+        return
+    request = outcome.request
+    if request is None:
+        await callback.answer(container.catalog.get("no_records"), show_alert=True)
+        return
+    user = outcome.user or await container.get_user(request.user_id)
+    await callback.answer("Готово")
+    if user is not None:
+        with contextlib.suppress(TelegramAPIError):
+            await send_approved_welcome(
+                user.chat_id,
+                user.user_id,
+                container,
+                first_name=user.first_name,
+            )
+    await show_access_history(callback, container, page=callback_data.page)
 
 
 async def _create_invites(
@@ -556,6 +665,11 @@ async def admin_callback(
         await state.clear()
         await callback.answer()
         await show_access_requests(callback, container)
+        return
+    if action == "access_history":
+        await state.clear()
+        await callback.answer()
+        await show_access_history(callback, container, page=callback_data.page)
         return
     if action == "invites":
         await state.clear()

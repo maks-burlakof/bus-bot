@@ -685,6 +685,12 @@ class MongoAccessRequestRepository:
         cursor = self.collection.find({"status": "pending"}).sort([("created_at", 1), ("_id", 1)])
         return [_access(document) async for document in cursor]
 
+    async def list_history(self) -> list[AccessRequest]:
+        cursor = self.collection.find({"status": {"$ne": AccessRequestStatus.PENDING.value}}).sort(
+            [("decided_at", -1), ("_id", -1)]
+        )
+        return [_access(document) async for document in cursor]
+
     async def create(self, user_id: int, now: datetime) -> AccessRequest:
         pending = await self.get_pending(user_id)
         if pending is not None:
@@ -725,6 +731,25 @@ class MongoAccessRequestRepository:
         document = await self.collection.find_one_and_update(
             {"_id": request_id, "status": "pending"},
             {"$set": {"status": status.value, "decided_at": now, "decided_by": decided_by}},
+            return_document=ReturnDocument.AFTER,
+        )
+        return _access(document) if document else None
+
+    async def approve_rejected(
+        self,
+        request_id: int,
+        decided_by: int | None,
+        now: datetime,
+    ) -> AccessRequest | None:
+        document = await self.collection.find_one_and_update(
+            {"_id": request_id, "status": AccessRequestStatus.REJECTED.value},
+            {
+                "$set": {
+                    "status": AccessRequestStatus.APPROVED.value,
+                    "decided_at": now,
+                    "decided_by": decided_by,
+                }
+            },
             return_document=ReturnDocument.AFTER,
         )
         return _access(document) if document else None
