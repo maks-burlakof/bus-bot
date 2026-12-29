@@ -222,6 +222,8 @@ async def test_history_lists_decided_requests_newest_first(
         AccessRequestStatus.REJECTED,
     ]
     assert entries[1].user is not None and entries[1].user.user_id == 6001
+    assert entries[1].can_approve_rejected
+    assert not entries[0].can_approve_rejected
     assert not any(item.is_banned for item in entries)
 
 

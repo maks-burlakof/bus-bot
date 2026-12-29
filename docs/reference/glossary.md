@@ -90,8 +90,15 @@ hyphens. _Avoid_: Invitation, token. Home:
 
 A request from an unregistered user asking an administrator for access. Its
 status is `pending`, `approved`, `rejected`, or `banned`; decided requests stay
-in the access history. _Avoid_: Application, application form. Home:
+in the **Access history**. _Avoid_: Application, application form. Home:
 [Access request](../learn/users-and-access.md#access-request).
+
+## Access history
+
+The list of decided **Access requests** shown by the «🕘 Просмотр истории»
+button: user, status, creation and decision time, and deciding administrator.
+_Avoid_: Access log, request archive. Home:
+[Access history](../learn/users-and-access.md#access-history).
 
 ## Banned user
 

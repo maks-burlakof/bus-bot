@@ -81,6 +81,15 @@ class AccessHistoryEntry:
     user: User | None
     is_banned: bool = False
 
+    @property
+    def can_approve_rejected(self) -> bool:
+        return (
+            self.request.status is AccessRequestStatus.REJECTED
+            and self.user is not None
+            and not self.user.is_active
+            and not self.is_banned
+        )
+
 
 class ListAccessHistoryUseCase:
     def __init__(self, db: Database) -> None:
@@ -88,12 +97,16 @@ class ListAccessHistoryUseCase:
 
     async def __call__(self) -> list[AccessHistoryEntry]:
         requests = await self._db.access_requests.list_history()
-        entries: list[AccessHistoryEntry] = []
-        for request in requests:
-            user = await self._db.users.get(request.user_id)
-            is_banned = await self._db.banned_users.get(request.user_id) is not None
-            entries.append(AccessHistoryEntry(request=request, user=user, is_banned=is_banned))
-        return entries
+        users = {user.user_id: user for user in await self._db.users.list_all()}
+        banned_ids = {item.user_id for item in await self._db.banned_users.list_all()}
+        return [
+            AccessHistoryEntry(
+                request=request,
+                user=users.get(request.user_id),
+                is_banned=request.user_id in banned_ids,
+            )
+            for request in requests
+        ]
 
 
 class AccessDecision(StrEnum):

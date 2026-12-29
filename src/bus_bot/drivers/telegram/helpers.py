@@ -112,17 +112,19 @@ def cities_prompt(container: Container, travel_date: date) -> str:
     ) % format_date_long(travel_date)
 
 
+def _access_user_display(user: User | None, user_id: int) -> tuple[str, str]:
+    if user is None:
+        return str(user_id), "—"
+    username = f"@{user.username}" if user.username else "—"
+    return user.display_name, username
+
+
 def format_access_request(
     request: AccessRequest,
     user: User | None,
     catalog: MessageCatalog,
 ) -> str:
-    if user is None:
-        displayed = str(request.user_id)
-        username = "—"
-    else:
-        displayed = user.display_name
-        username = f"@{user.username}" if user.username else "—"
+    displayed, username = _access_user_display(user, request.user_id)
     return catalog.get("access_admin_request") % (displayed, request.user_id, username)
 
 
@@ -134,12 +136,7 @@ def format_access_history_entry(
     timezone: ZoneInfo,
     is_banned: bool = False,
 ) -> str:
-    if user is None:
-        displayed = str(request.user_id)
-        username = "—"
-    else:
-        displayed = user.display_name
-        username = f"@{user.username}" if user.username else "—"
+    displayed, username = _access_user_display(user, request.user_id)
     status_key = {
         AccessRequestStatus.APPROVED: "access_history_approved",
         AccessRequestStatus.REJECTED: "access_history_rejected",
@@ -176,7 +173,7 @@ def format_access_history_page(
         header += f" · <i>стр. {page + 1}/{total_pages}</i>"
     header += f"\nЗаписей: {total}"
     if not body:
-        return header + "\n\nРешений по заявкам ещё не было."
+        return header
     return header + "\n\n" + body
 
 

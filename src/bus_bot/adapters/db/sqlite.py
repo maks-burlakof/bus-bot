@@ -634,7 +634,7 @@ class SqliteAccessRequestRepository:
     async def list_history(self) -> list[AccessRequest]:
         rows = await self._db.fetch_all(
             f"SELECT {_ACCESS_COLUMNS} FROM access_requests WHERE status != 'pending' "
-            "ORDER BY COALESCE(decided_at, created_at) DESC, id DESC",
+            "ORDER BY decided_at DESC, id DESC",
         )
         return [_access_from_row(row) for row in rows]
 

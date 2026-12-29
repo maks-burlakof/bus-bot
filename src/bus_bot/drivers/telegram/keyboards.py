@@ -905,7 +905,7 @@ def access_requests_keyboard(entries: list[tuple[int, str]]) -> InlineKeyboardMa
     for request_id, label in entries:
         builder.row(
             InlineKeyboardButton(
-                text=f"✅ {label}"[:64],
+                text=f"✅ {label}",
                 callback_data=AccessCB(action="approve", request_id=request_id).pack(),
             ),
             InlineKeyboardButton(
