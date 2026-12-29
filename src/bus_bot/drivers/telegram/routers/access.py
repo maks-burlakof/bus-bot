@@ -10,7 +10,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from bus_bot.domain.constants import MAX_ACCESS_MESSAGE_LENGTH
-from bus_bot.domain.models import AccessRequestStatus
+from bus_bot.domain.models import AccessRequestStatus, UserRole
 from bus_bot.drivers.telegram.callbacks import AccessCB, AccessReplyCB
 from bus_bot.drivers.telegram.helpers import (
     ensure_admin_callback,
@@ -76,7 +76,7 @@ async def _start_admin_message(
     if user is None:
         await callback.answer(container.catalog.get("no_records"), show_alert=True)
         return
-    if request.status is not AccessRequestStatus.PENDING and request.status is not AccessRequestStatus.REJECTED:
+    if request.status is not AccessRequestStatus.PENDING:
         await callback.answer(container.catalog.get("access_chat_closed"), show_alert=True)
         return
     await callback.answer()
@@ -102,6 +102,7 @@ async def access_callback(
 ) -> None:
     if not await ensure_admin_callback(callback, container):
         return
+    await state.clear()
     admin_id = callback.from_user.id
     if callback_data.action == "ask_approve":
         request = await container.db.access_requests.get(callback_data.request_id)
@@ -169,6 +170,14 @@ async def access_callback(
 
 @router.message(StateFilter(AccessChatStates.waiting_for_admin_message), F.text, ~F.text.startswith("/"))
 async def admin_message_text(message: Message, state: FSMContext, container: Container) -> None:
+    if message.from_user is None:
+        return
+    admin_user = await container.get_user(message.from_user.id)
+    if message.chat.id != container.settings.admin_chat_id and (
+        admin_user is None or admin_user.role is not UserRole.ADMIN
+    ):
+        await state.clear()
+        return
     data = await state.get_data()
     request_id = data.get("access_request_id")
     screen = await screen_from_state(message, container, state)
@@ -182,7 +191,7 @@ async def admin_message_text(message: Message, state: FSMContext, container: Con
         await state.clear()
         await screen.show(container.catalog.get("no_records"), parse_mode=None)
         return
-    if request.status not in {AccessRequestStatus.PENDING, AccessRequestStatus.REJECTED}:
+    if request.status is not AccessRequestStatus.PENDING:
         await state.clear()
         await screen.show(
             container.catalog.get("access_chat_closed"),
@@ -248,14 +257,11 @@ async def access_reply_callback(
     container: Container,
     state: FSMContext,
 ) -> None:
-    if callback_data.action != "reply":
-        await callback.answer(container.catalog.get("no_records"))
-        return
     request = await container.db.access_requests.get(callback_data.request_id)
     if request is None or request.user_id != callback.from_user.id:
         await callback.answer(container.catalog.get("no_records"), show_alert=True)
         return
-    if request.status not in {AccessRequestStatus.PENDING, AccessRequestStatus.REJECTED}:
+    if request.status is not AccessRequestStatus.PENDING:
         await callback.answer(container.catalog.get("access_chat_closed"), show_alert=True)
         return
     await state.clear()
@@ -286,7 +292,7 @@ async def user_reply_text(message: Message, state: FSMContext, container: Contai
         await state.clear()
         await screen.show(container.catalog.get("no_records"), parse_mode=None)
         return
-    if request.status not in {AccessRequestStatus.PENDING, AccessRequestStatus.REJECTED}:
+    if request.status is not AccessRequestStatus.PENDING:
         await state.clear()
         await screen.show(container.catalog.get("access_chat_closed"), parse_mode=None)
         return

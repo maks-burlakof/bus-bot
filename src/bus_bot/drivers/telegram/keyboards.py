@@ -139,7 +139,7 @@ def access_reply_keyboard(request_id: int) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(
         text="💬 Ответить на сообщение",
-        callback_data=AccessReplyCB(action="reply", request_id=request_id),
+        callback_data=AccessReplyCB(request_id=request_id),
     )
     return builder.as_markup()
 

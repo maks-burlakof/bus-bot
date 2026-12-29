@@ -408,7 +408,7 @@ async def test_access_request_message_chat_flow(
     reply_buttons = [button.text for row in user_message.reply_markup.inline_keyboard for button in row]
     assert "💬 Ответить на сообщение" in reply_buttons
 
-    await bot_user.click(AccessReplyCB(action="reply", request_id=request.id).pack())
+    await bot_user.click(AccessReplyCB(request_id=request.id).pack())
     assert any("Напиши ответ админу" in text for text in _texts(bot_chat))
     await bot_user.send("Я Ваня, друг админа")
     assert any("Ответ отправлен админу" in text for text in _texts(bot_chat))
@@ -438,7 +438,7 @@ async def test_access_chat_closed_after_approval(
     assert any("А вот и список" in text for text in _texts(bot_chat))
 
     before_bot = len(bot_chat.messages)
-    await bot_user.click(AccessReplyCB(action="reply", request_id=request.id).pack())
+    await bot_user.click(AccessReplyCB(request_id=request.id).pack())
     assert len(bot_chat.messages) == before_bot
     assert not any("Напиши ответ админу" in text for text in _texts(bot_chat))
     assert admin_chat.messages[-1].text is not None

@@ -102,10 +102,10 @@ _Avoid_: Access log, request archive. Home:
 
 ## Access chat
 
-A message exchange between an administrator and an applicant, started from an
-**Access request** with «✉️ Написать» and continued with «💬 Ответить на
-сообщение», while the request is `pending` or `rejected`. _Avoid_: Support
-ticket, dialogue. Home: [Access chat](../learn/users-and-access.md#access-chat).
+A message exchange between an administrator and an applicant, started from a
+pending **Access request** with «✉️ Написать» and continued with «💬 Ответить на
+сообщение». _Avoid_: Support ticket, dialogue. Home:
+[Access chat](../learn/users-and-access.md#access-chat).
 
 ## Banned user
 
