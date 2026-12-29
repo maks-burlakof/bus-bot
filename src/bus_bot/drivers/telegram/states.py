@@ -7,6 +7,11 @@ class RegisterStates(StatesGroup):
     waiting_for_code = State()
 
 
+class AccessChatStates(StatesGroup):
+    waiting_for_admin_message = State()
+    waiting_for_user_reply = State()
+
+
 class FeedbackStates(StatesGroup):
     waiting_for_text = State()
     waiting_for_confirmation = State()

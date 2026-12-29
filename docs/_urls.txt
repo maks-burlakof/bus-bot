@@ -139,6 +139,7 @@
 /learn/tracking-and-reminders/#tracked-ride
 /learn/tracking-and-reminders/#tracking-and-reminders
 /learn/users-and-access/
+/learn/users-and-access/#access-chat
 /learn/users-and-access/#access-history
 /learn/users-and-access/#access-request
 /learn/users-and-access/#admin
@@ -207,6 +208,7 @@
 /reference/data-model/#tracked_rides
 /reference/data-model/#users
 /reference/glossary/
+/reference/glossary/#access-chat
 /reference/glossary/#access-history
 /reference/glossary/#access-request
 /reference/glossary/#admin

@@ -63,7 +63,23 @@ Statuses are `pending`, `approved`, `rejected`, and `banned`. There is at most
 one pending request per user. A rejected user cannot create another request for
 10 minutes; the reply states the remaining minutes. A pending request is
 approved when an administrator presses approve, which activates the user, or
-when the user registers with an invite code.
+when the user registers with an invite code. Approval asks the administrator for
+a second confirmation: the first «✅ Разрешить» press opens a confirmation screen
+with «✅ Да, разрешить» and «❌ Отмена», and only the second press activates the
+user. The user card in the admin panel has the same confirmation.
+
+### Access chat
+
+The administrator can message the applicant from the request notification or
+the **Access requests** screen with «✉️ Написать». The applicant receives
+«💬 Админ спрашивает насчёт вашей заявки:» followed by the message text and a
+«💬 Ответить на сообщение» button. A reply from the applicant arrives in the
+admin chat with the applicant's name, user id, and username, plus buttons to
+answer again or to approve, reject, or ban the request. Every admin message has
+the same reply button for the applicant, so the administrator and the applicant
+can exchange messages until the request is decided. The chat works only for
+pending and rejected requests: once a request is approved or banned, its stale
+reply buttons report that the request is already decided.
 
 ### Access history
 
@@ -71,10 +87,10 @@ The **Access requests** screen has a «🕘 Просмотр истории» bu
 **Access history**: decided requests, newest decision first, with the user,
 status, creation time, decision time, and deciding administrator. It keeps one
 entry per decided request and paginates the list. Every rejected request for an
-inactive, non-banned user has an «✅ Одобрить» button: approving it later changes
-the request status to `approved`, closes any newer pending request, activates
-the user, and sends the same welcome message and main menu as an immediate
-approval.
+inactive, non-banned user has an «✅ Одобрить» button: approving it later opens
+the same confirmation screen, then changes the request status to `approved`,
+closes any newer pending request, activates the user, and sends the same welcome
+message and main menu as an immediate approval.
 
 ## Banned user
 
