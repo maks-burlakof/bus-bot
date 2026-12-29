@@ -24,7 +24,7 @@ from bus_bot.adapters.telegram.notifier import AiogramNotifier
 from bus_bot.bootstrap import Container
 from bus_bot.config.settings import Settings
 from bus_bot.domain.constants import DEFAULT_NOTIFY_LIMIT, MAX_FEEDBACK_LENGTH
-from bus_bot.domain.errors import AtlasAuthError, AtlasSessionExpiredError
+from bus_bot.domain.errors import AtlasAuthError, AtlasSeatTakenError, AtlasSessionExpiredError
 from bus_bot.domain.models import (
     AtlasAccountStatus,
     AutoBookOrder,
@@ -1969,12 +1969,31 @@ async def test_track_job_autobook_success_and_cancel(
     texts = _texts(bot_chat)
     assert any("Автобронирование включено" in text for text in texts)
     assert any("Билет забронирован автоматически" in text for text in texts)
+    success_message = next(
+        message
+        for message in reversed(bot_chat.messages)
+        if message.text and "Билет забронирован автоматически" in message.text
+    )
+    assert success_message.reply_markup is not None
+    success_buttons = [button.text for row in success_message.reply_markup.inline_keyboard for button in row]
+    assert "🔄 Вернуть в отслеживание" in success_buttons
 
     await bot_user.click(AutoBookOrderCB(action="cancel", order_id=order.id).pack())
     assert atlas_client.canceled_orders == ["atlas-order-1"]
     cancelled = await app_container.db.auto_book_orders.get(order.id)
     assert cancelled is not None and cancelled.status is AutoBookOrderStatus.CANCELLED
     assert any("Бронь отменена" in text for text in _texts(bot_chat))
+    cancelled_message = next(
+        message for message in reversed(bot_chat.messages) if message.text and "Бронь отменена" in message.text
+    )
+    assert cancelled_message.reply_markup is not None
+    cancelled_buttons = [button.text for row in cancelled_message.reply_markup.inline_keyboard for button in row]
+    assert "🔄 Вернуть в отслеживание" in cancelled_buttons
+
+    await bot_user.click(TrackCB(action="reactivate", track_id=track.id).pack())
+    reactivated = await app_container.db.tracks.get(track.id)
+    assert reactivated is not None and reactivated.status is TrackStatus.ACTIVE
+    assert reactivated.retry_at is not None
 
 
 async def test_track_job_autobook_failure(
@@ -2004,13 +2023,137 @@ async def test_track_job_autobook_failure(
     await app_container.run_track_job()
 
     updated = await app_container.db.tracks.get(track.id)
-    assert updated is not None and updated.status is TrackStatus.FOUND
+    assert updated is not None and updated.status is TrackStatus.ACTIVE
+    assert updated.retry_at is not None
     assert await app_container.db.auto_book_orders.get_booked_for_track(track.id) is None
     assert atlas_client.canceled_orders == ["atlas-order-1"]
     texts = _texts(bot_chat)
     assert any("Автобронирование включено" in text for text in texts)
     assert any("Не удалось автоматически забронировать" in text for text in texts)
     assert any("boom" in text for text in texts)
+    assert any("Продолжаю следить" in text for text in texts)
+
+
+async def test_track_job_seat_taken_returns_to_tracking_and_retries(
+    bot_user,
+    bot_chat,
+    app_container: Container,
+    atlas_client: FakeAtlasClient,
+) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    await _prepare_autobook(app_container, bot_user.user.id)
+    app_container.provider.rides[0] = replace(
+        app_container.provider.rides[0],
+        free_seats=2,
+        ride_id="ride-1",
+        operator_id="652",
+    )
+    atlas_client.confirm_error = AtlasSeatTakenError("Место уже занято")
+    track = await app_container.db.tracks.create(
+        bot_user.user.id,
+        app_container.clock.today() + timedelta(days=1),
+        "Витебск",
+        "Минск",
+        time(4, 30),
+        app_container.clock.now(),
+    )
+    await app_container.db.tracks.set_auto_book(track.id, bot_user.user.id, True, app_container.clock.now())
+    await app_container.run_track_job()
+
+    updated = await app_container.db.tracks.get(track.id)
+    assert updated is not None and updated.status is TrackStatus.ACTIVE
+    assert updated.retry_at is not None
+    assert any("Место уже заняли" in text for text in _texts(bot_chat))
+
+    order_requests = len(atlas_client.order_requests)
+    await app_container.run_track_job()
+    assert len(atlas_client.order_requests) == order_requests
+
+    atlas_client.confirm_error = None
+    app_container.clock.set(app_container.clock.now() + timedelta(minutes=6))
+    await app_container.run_track_job()
+    texts = _texts(bot_chat)
+    assert any("снова появилось" in text and "пробую забронировать" in text for text in texts)
+    booked = await app_container.db.tracks.get(track.id)
+    assert booked is not None and booked.status is TrackStatus.BOOKED
+
+
+async def test_track_job_disables_autobook_before_departure(
+    bot_user,
+    bot_chat,
+    app_container: Container,
+) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    await _prepare_autobook(app_container, bot_user.user.id)
+    app_container.provider.rides = [make_ride("12:30", "13:00", 35, 0)]
+    now = app_container.clock.now()
+    track = await app_container.db.tracks.create(
+        bot_user.user.id,
+        now.date(),
+        "Витебск",
+        "Минск",
+        time(12, 30),
+        now,
+    )
+    await app_container.db.tracks.set_auto_book(track.id, bot_user.user.id, True, now)
+    await app_container.run_track_job()
+
+    updated = await app_container.db.tracks.get(track.id)
+    assert updated is not None and updated.status is TrackStatus.ACTIVE
+    assert updated.auto_book is False
+    assert updated.auto_book_disabled_at is not None
+    cutoff_message = bot_chat.messages[-1]
+    assert cutoff_message.text is not None
+    assert "Отслеживание всё ещё включено" in cutoff_message.text
+    assert "Автобронирование выключено ботом" in cutoff_message.text
+    assert cutoff_message.reply_markup is not None
+    buttons = [button for row in cutoff_message.reply_markup.inline_keyboard for button in row]
+    assert any(button.text == "🤖 Включить автобронирование" for button in buttons)
+
+    await bot_user.click(TrackCB(action="autobook_on", track_id=track.id).pack())
+    enabled = await app_container.db.tracks.get(track.id)
+    assert enabled is not None and enabled.auto_book is True
+
+    messages_before = len(bot_chat.messages)
+    await app_container.run_track_job()
+    after = await app_container.db.tracks.get(track.id)
+    assert after is not None and after.auto_book is True
+    assert not any(
+        "Автобронирование выключено ботом" in (message.text or "") for message in bot_chat.messages[messages_before:]
+    )
+
+
+async def test_found_notification_has_reactivate_button(
+    bot_user,
+    bot_chat,
+    app_container: Container,
+) -> None:
+    await _seed_user(app_container, bot_user, bot_chat)
+    app_container.provider.rides[0] = replace(app_container.provider.rides[0], free_seats=2)
+    track = await app_container.db.tracks.create(
+        bot_user.user.id,
+        app_container.clock.today() + timedelta(days=1),
+        "Витебск",
+        "Минск",
+        time(4, 30),
+        app_container.clock.now(),
+    )
+    await app_container.run_track_job()
+    found = await app_container.db.tracks.get(track.id)
+    assert found is not None and found.status is TrackStatus.FOUND
+    notification = next(
+        message
+        for message in reversed(bot_chat.messages)
+        if message.text and "Появились свободные места" in message.text
+    )
+    assert notification.reply_markup is not None
+    buttons = [button for row in notification.reply_markup.inline_keyboard for button in row]
+    assert any(button.text == "🔄 Вернуть в отслеживание" for button in buttons)
+
+    await bot_user.click(TrackCB(action="reactivate", track_id=track.id).pack())
+    reactivated = await app_container.db.tracks.get(track.id)
+    assert reactivated is not None and reactivated.status is TrackStatus.ACTIVE
+    assert reactivated.retry_at is not None
 
 
 async def test_autobook_progress_updates_while_booking(
@@ -2280,6 +2423,7 @@ async def test_tickets_card_ride_and_cancel_flow(
     assert final_message.reply_markup is not None
     final_buttons = [button.text for row in final_message.reply_markup.inline_keyboard for button in row]
     assert "❌ Отменить бронь" not in final_buttons
+    assert "🔄 Вернуть в отслеживание" in final_buttons
 
 
 async def test_tickets_hides_cancel_for_paid_order(

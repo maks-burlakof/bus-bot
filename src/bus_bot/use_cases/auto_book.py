@@ -95,6 +95,14 @@ class GetAutoBookOverviewUseCase:
         )
 
 
+class GetAutoBookOrderUseCase:
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    async def __call__(self, user_id: int, atlas_order_id: str) -> AutoBookOrder | None:
+        return await self._db.auto_book_orders.get_by_atlas_order_id(user_id, atlas_order_id)
+
+
 class ListSavedPassengersUseCase:
     def __init__(
         self,

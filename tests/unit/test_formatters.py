@@ -5,6 +5,8 @@ from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
 
 from bus_bot.drivers.telegram.formatters import (
+    format_auto_book_disabled_before_departure,
+    format_auto_book_failure,
     format_date_long,
     format_date_parse,
     format_date_short,
@@ -14,6 +16,7 @@ from bus_bot.drivers.telegram.formatters import (
     format_search_results,
     format_system_datetime,
     format_track_body,
+    format_track_notification,
 )
 from bus_bot.drivers.telegram.texts import MessageCatalog
 from tests.fakes import make_ride
@@ -73,3 +76,17 @@ def test_track_body() -> None:
     )
     assert "Витебск → Минск" in format_track_body(track)
     assert "04:30" in format_track_body(track)
+
+    retry = format_track_notification(track, auto_book=True, retry=True)
+    assert "снова появилось" in retry
+    assert "пробую забронировать" in retry
+    normal = format_track_notification(track, auto_book=True)
+    assert "Появились свободные места" in normal
+    assert "Автобронирование включено" in normal
+
+    failure = format_auto_book_failure(track, "boom")
+    assert "Продолжаю следить" in failure
+    cutoff = format_auto_book_disabled_before_departure(track)
+    assert "Отслеживание всё ещё включено" in cutoff
+    assert "Автобронирование выключено ботом" in cutoff
+    assert "включить автобронирование обратно" in cutoff

@@ -116,6 +116,8 @@ class TrackedRide:
     updated_at: datetime
     found_at: datetime | None
     auto_book: bool = False
+    retry_at: datetime | None = None
+    auto_book_disabled_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)

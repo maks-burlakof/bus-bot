@@ -12,7 +12,7 @@ import aiosqlite
 
 logger = logging.getLogger(__name__)
 
-LATEST_VERSION = 7
+LATEST_VERSION = 8
 _NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
 
 _SCHEMA_STATEMENTS: tuple[str, ...] = (
@@ -77,6 +77,8 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
         created_at TEXT NOT NULL DEFAULT ({_NOW}),
         updated_at TEXT NOT NULL DEFAULT ({_NOW}),
         found_at TEXT,
+        retry_at TEXT,
+        auto_book_disabled_at TEXT,
         CHECK (city_from <> city_to)
     ) STRICT
     """,
@@ -666,6 +668,25 @@ async def run_migrations(path: Path, timezone_name: str = "Europe/Minsk") -> Mig
                 await connection.rollback()
                 raise
             report.applied.append(7)
+
+        if current < 8:
+            await connection.execute("BEGIN IMMEDIATE")
+            try:
+                now = datetime.now(UTC)
+                if await _table_exists(connection, "tracked_rides"):
+                    if not await _column_exists(connection, "tracked_rides", "retry_at"):
+                        await connection.execute("ALTER TABLE tracked_rides ADD COLUMN retry_at TEXT")
+                    if not await _column_exists(connection, "tracked_rides", "auto_book_disabled_at"):
+                        await connection.execute("ALTER TABLE tracked_rides ADD COLUMN auto_book_disabled_at TEXT")
+                await connection.execute(
+                    "INSERT INTO schema_migrations (version, name, applied_at) VALUES (8, ?, ?)",
+                    ("track_retry_and_autobook_cutoff", _iso(now)),
+                )
+                await connection.commit()
+            except BaseException:
+                await connection.rollback()
+                raise
+            report.applied.append(8)
 
         await connection.execute(f"PRAGMA user_version = {LATEST_VERSION}")
     finally:

@@ -38,6 +38,7 @@ from bus_bot.use_cases.auto_book import (
     AutoBookTestResult,
     AutoBookTicketUseCase,
     CancelAutoBookOrderUseCase,
+    GetAutoBookOrderUseCase,
     GetAutoBookOverviewUseCase,
     ListSavedPassengersUseCase,
     SetPassengerProfileUseCase,
@@ -87,7 +88,9 @@ from bus_bot.use_cases.tracking import (
     MarkTrackBookedUseCase,
     MarkTrackFoundUseCase,
     PrepareTrackSelectionUseCase,
+    ReactivateTrackedRideUseCase,
     RemoveTrackedRideUseCase,
+    ScheduleTrackRetryUseCase,
     TestTrackUseCase,
     TrackRidesJobUseCase,
 )
@@ -194,10 +197,13 @@ class Container:
         self.track_job = TrackRidesJobUseCase(db, clock, provider)
         self.mark_track_found = MarkTrackFoundUseCase(db, clock)
         self.mark_track_booked = MarkTrackBookedUseCase(db, clock)
+        self.reactivate_track = ReactivateTrackedRideUseCase(db, clock)
+        self.schedule_track_retry = ScheduleTrackRetryUseCase(db, clock)
         self.request_atlas_code = RequestAtlasCodeUseCase(self.atlas_client)
         self.verify_atlas_code = VerifyAtlasCodeUseCase(db, clock, self.atlas_client, self._atlas_cipher)
         self.get_atlas_id_token = GetAtlasIdTokenUseCase(db, clock, self.atlas_client, self._atlas_cipher)
         self.autobook_overview = GetAutoBookOverviewUseCase(db)
+        self.get_auto_book_order = GetAutoBookOrderUseCase(db)
         self.list_saved_passengers = ListSavedPassengersUseCase(
             db,
             clock,
@@ -276,6 +282,7 @@ class Container:
             sent = 0
             booked = 0
             failed = 0
+            auto_book_disabled = 0
             for notification in outcome.notifications:
                 auto_book = notification.track.auto_book and notification.user.auto_book_enabled
                 delivery = await self.notifier.send_seats_available(
@@ -283,6 +290,7 @@ class Container:
                     notification.track,
                     notification.ticket_url,
                     auto_book=auto_book,
+                    retry=auto_book and notification.retry,
                 )
                 if auto_book:
                     try:
@@ -299,12 +307,8 @@ class Container:
                             error=type(error).__name__,
                         )
                         failed += 1
+                        await self.schedule_track_retry(notification.track.id)
                         if delivery.ok:
-                            await self.mark_track_found(
-                                notification.track.id,
-                                notification.free_seats,
-                                notification.price,
-                            )
                             sent += 1
                         continue
                     await self.mark_track_booked(notification.track.id)
@@ -317,6 +321,19 @@ class Container:
                         notification.price,
                     )
                     sent += 1
+            for disabled in outcome.auto_book_disabled:
+                delivery = await self.notifier.send_auto_book_disabled_before_departure(
+                    disabled.user,
+                    disabled.track,
+                )
+                if delivery.ok:
+                    auto_book_disabled += 1
+                else:
+                    logger.warning(
+                        "track.autobook_cutoff_notify_failed",
+                        user_id=disabled.user.user_id,
+                        track_id=disabled.track.id,
+                    )
             duration = round(perf_counter() - started, 2)
             logger.info(
                 "job.track_completed",
@@ -325,6 +342,7 @@ class Container:
                 sent=sent,
                 booked=booked,
                 autobook_failed=failed,
+                autobook_disabled=auto_book_disabled,
                 duration_ms=int(duration * 1000),
             )
             if duration > 55:

@@ -45,6 +45,9 @@ from bus_bot.drivers.telegram.keyboards import (
     access_requests_keyboard,
     admin_keyboard,
     admin_user_keyboard,
+    auto_book_cancelled_keyboard,
+    auto_book_disabled_keyboard,
+    auto_book_success_keyboard,
     back_keyboard,
     buy_ticket_keyboard,
     buy_ticket_reminder_keyboard,
@@ -272,6 +275,26 @@ def test_list_keyboards() -> None:
     )
     assert favorites_keyboard([favorite]).inline_keyboard
     assert favorites_keyboard([]).inline_keyboard
+
+
+def test_track_reactivation_and_cutoff_keyboards() -> None:
+    reminder = buy_ticket_reminder_keyboard("https://example.com", track_id=5)
+    reminder_buttons = [button for row in reminder.inline_keyboard for button in row]
+    reactivate = next(button for button in reminder_buttons if button.text == "🔄 Вернуть в отслеживание")
+    callback = TrackCB.unpack(reactivate.callback_data or "")
+    assert (callback.action, callback.track_id) == ("reactivate", 5)
+
+    success = auto_book_success_keyboard(7, "https://example.com", track_id=5)
+    assert any(button.text == "🔄 Вернуть в отслеживание" for row in success.inline_keyboard for button in row)
+    cancelled = auto_book_cancelled_keyboard(5)
+    assert any(button.text == "🔄 Вернуть в отслеживание" for row in cancelled.inline_keyboard for button in row)
+    assert not auto_book_cancelled_keyboard(None).inline_keyboard
+
+    cutoff = auto_book_disabled_keyboard(5)
+    cutoff_buttons = [button for row in cutoff.inline_keyboard for button in row]
+    enable = next(button for button in cutoff_buttons if button.text == "🤖 Включить автобронирование")
+    enable_callback = TrackCB.unpack(enable.callback_data or "")
+    assert (enable_callback.action, enable_callback.track_id) == ("autobook_on", 5)
 
 
 def test_access_keyboards() -> None:

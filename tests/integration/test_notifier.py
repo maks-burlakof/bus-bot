@@ -217,3 +217,33 @@ async def test_notifier_auto_book_success_edit_and_fallback() -> None:
     assert sent.ok is True
     assert len(fallback_bot.messages) == 1
     assert "Билет забронирован автоматически" in fallback_bot.messages[0][1]
+
+
+async def test_notifier_retry_and_cutoff_messages() -> None:
+    bot = FakeBot()
+    notifier = AiogramNotifier(
+        bot,
+        MessageCatalog(random.Random(0)),
+        admin_chat_id=999,
+        logger=structlog.get_logger("test"),
+    )
+    user = _user()
+    track = _track()
+
+    retry = await notifier.send_seats_available(user, track, "https://ticket", auto_book=True, retry=True)
+    assert retry.ok is True
+    assert "снова появилось" in bot.messages[-1][1]
+    assert "пробую забронировать" in bot.messages[-1][1]
+
+    cutoff = await notifier.send_auto_book_disabled_before_departure(user, track)
+    assert cutoff.ok is True
+    assert "Отслеживание всё ещё включено" in bot.messages[-1][1]
+    assert "Автобронирование выключено ботом" in bot.messages[-1][1]
+    markup = bot.messages[-1][2]["reply_markup"]
+    assert markup is not None
+
+    found = await notifier.send_seats_available(user, track, "https://ticket")
+    assert found.ok is True
+    found_markup = bot.messages[-1][2]["reply_markup"]
+    assert found_markup is not None
+    assert any(button.text == "🔄 Вернуть в отслеживание" for row in found_markup.inline_keyboard for button in row)

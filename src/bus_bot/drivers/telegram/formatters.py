@@ -116,7 +116,20 @@ def format_track_body(track: TrackedRide) -> str:
     )
 
 
-def format_track_notification(track: TrackedRide, *, auto_book: bool = False) -> str:
+def format_track_notification(
+    track: TrackedRide,
+    *,
+    auto_book: bool = False,
+    retry: bool = False,
+) -> str:
+    if retry:
+        return (
+            f"🔄 *Место снова появилось!*\n"
+            f"📆 {format_date_long(track.travel_date)}\n"
+            f"{track.city_from} → {track.city_to}\n"
+            f"🕓 {track.departure_time.strftime('%H:%M')}\n\n"
+            "🤖 пробую забронировать билет."
+        )
     text = (
         f"🔔 *Появились свободные места!*\n"
         f"📆 {format_date_long(track.travel_date)}\n"
@@ -153,7 +166,21 @@ def format_auto_book_failure(track: TrackedRide, error: str) -> str:
         f"📆 {format_date_long(track.travel_date)}\n"
         f"{escape(track.city_from)} → {escape(track.city_to)}\n"
         f"🕓 {track.departure_time.strftime('%H:%M')}\n\n"
-        f"{escape(error)}"
+        f"{escape(error)}\n\n"
+        "🔄 Продолжаю следить за местами и попробую снова."
+    )
+
+
+def format_auto_book_disabled_before_departure(track: TrackedRide) -> str:
+    return (
+        "⏰ <b>До отправления меньше часа</b>\n"
+        f"📆 {format_date_long(track.travel_date)}\n"
+        f"🚌 {escape(track.city_from)} → {escape(track.city_to)}\n"
+        f"🕓 {track.departure_time.strftime('%H:%M')}\n\n"
+        "👀 Отслеживание всё ещё включено — я продолжаю следить за свободными местами.\n"
+        "🤖 Автобронирование выключено ботом, чтобы билет не забронировался автоматически, "
+        "если ты уже не планируешь ехать на этом рейсе.\n\n"
+        "Хочешь включить автобронирование обратно на этот рейс?"
     )
 
 

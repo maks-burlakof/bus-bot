@@ -19,6 +19,7 @@ from bus_bot.drivers.telegram.helpers import (
     format_track_list,
 )
 from bus_bot.drivers.telegram.keyboards import (
+    auto_book_cancelled_keyboard,
     autobook_cancel_keyboard,
     autobook_code_keyboard,
     autobook_done_keyboard,
@@ -384,6 +385,8 @@ async def handle_track_autobook(
     track_id: int,
     container: Container,
     state: FSMContext,
+    *,
+    enable: bool | None = None,
 ) -> None:
     user_id = callback.from_user.id
     user = await container.get_user(user_id)
@@ -396,7 +399,8 @@ async def handle_track_autobook(
         await callback.answer(container.catalog.get("autobook_track_not_found"), show_alert=True)
         return
     screen = screen_for(callback, container)
-    outcome = await container.set_track_auto_book(user_id, track_id, not track.auto_book)
+    desired = not track.auto_book if enable is None else enable
+    outcome = await container.set_track_auto_book(user_id, track_id, desired)
     if outcome.result in {AutoBookToggleResult.DISABLED, AutoBookToggleResult.ALREADY_DISABLED}:
         await callback.answer(container.catalog.get("autobook_track_disabled"))
         from bus_bot.drivers.telegram.routers.track import show_track
@@ -864,10 +868,11 @@ async def order_callback(
         if message is not None:
             text = (message.text or "") + container.catalog.get("autobook_cancelled_suffix")
             screen = screen_for(callback, container)
+            track_id = outcome.order.track_id if outcome.order is not None else None
             with contextlib.suppress(Exception):
                 await screen.show(
                     text,
-                    reply_markup=InlineKeyboardMarkup(inline_keyboard=[]),
+                    reply_markup=auto_book_cancelled_keyboard(track_id),
                     parse_mode=None,
                 )
         return

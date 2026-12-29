@@ -622,7 +622,12 @@ def autobook_done_keyboard() -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
-def auto_book_success_keyboard(order_id: int, order_url: str) -> InlineKeyboardMarkup:
+def auto_book_success_keyboard(
+    order_id: int,
+    order_url: str,
+    *,
+    track_id: int | None = None,
+) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.row(
         InlineKeyboardButton(text="🚌 Открыть заказ", url=order_url),
@@ -631,7 +636,34 @@ def auto_book_success_keyboard(order_id: int, order_url: str) -> InlineKeyboardM
             callback_data=AutoBookOrderCB(action="cancel", order_id=order_id).pack(),
         ),
     )
+    if track_id is not None:
+        builder.row(reactivate_track_button(track_id))
     return builder.as_markup()
+
+
+def auto_book_cancelled_keyboard(track_id: int | None = None) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    if track_id is not None:
+        builder.row(reactivate_track_button(track_id))
+    return builder.as_markup()
+
+
+def auto_book_disabled_keyboard(track_id: int) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(
+            text="🤖 Включить автобронирование",
+            callback_data=TrackCB(action="autobook_on", track_id=track_id).pack(),
+        )
+    )
+    return builder.as_markup()
+
+
+def reactivate_track_button(track_id: int) -> InlineKeyboardButton:
+    return InlineKeyboardButton(
+        text="🔄 Вернуть в отслеживание",
+        callback_data=TrackCB(action="reactivate", track_id=track_id).pack(),
+    )
 
 
 def tickets_list_keyboard(
@@ -686,6 +718,7 @@ def tickets_order_keyboard(
     order_url: str,
     can_cancel_order: bool,
     cancellable_ticket_ids: Sequence[str] = (),
+    reactivate_track_id: int | None = None,
 ) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     if order_url:
@@ -730,6 +763,8 @@ def tickets_order_keyboard(
                         ).pack(),
                     )
                 )
+    if reactivate_track_id is not None:
+        builder.row(reactivate_track_button(reactivate_track_id))
     builder.row(
         InlineKeyboardButton(
             text="← Назад",
@@ -1252,7 +1287,13 @@ def search_results_keyboard(
     return builder.as_markup()
 
 
-def buy_ticket_reminder_keyboard(url: str) -> InlineKeyboardMarkup:
+def buy_ticket_reminder_keyboard(
+    url: str,
+    *,
+    track_id: int | None = None,
+) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(text="💳 Бронировать", url=url)
+    if track_id is not None:
+        builder.row(reactivate_track_button(track_id))
     return builder.as_markup()

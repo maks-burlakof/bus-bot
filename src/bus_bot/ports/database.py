@@ -210,6 +210,26 @@ class TrackRepository(Protocol):
         now: datetime,
     ) -> TrackedRide | None: ...
 
+    async def reactivate(
+        self,
+        track_id: int,
+        user_id: int,
+        now: datetime,
+    ) -> TrackedRide | None: ...
+
+    async def schedule_retry(
+        self,
+        track_id: int,
+        retry_at: datetime,
+        now: datetime,
+    ) -> TrackedRide | None: ...
+
+    async def disable_auto_book_for_departure(
+        self,
+        track_id: int,
+        now: datetime,
+    ) -> TrackedRide | None: ...
+
     async def delete(self, track_id: int) -> bool: ...
 
     async def cleanup_inactive(

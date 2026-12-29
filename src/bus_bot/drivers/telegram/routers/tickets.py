@@ -14,6 +14,7 @@ from bus_bot.domain.errors import (
     AutoBookError,
     AutoBookNotAllowedError,
 )
+from bus_bot.domain.models import AutoBookOrderStatus
 from bus_bot.drivers.telegram.callbacks import (
     TicketsListCB,
     TicketsOrderCB,
@@ -263,6 +264,14 @@ async def _show_order_card(
     text = format_atlas_order_card(order)
     if notice:
         text = notice + "\n\n" + text
+    local_order = await container.get_auto_book_order(user_id, order.order_id)
+    reactivate_track_id = None
+    if (
+        local_order is not None
+        and local_order.track_id is not None
+        and (local_order.status is AutoBookOrderStatus.CANCELLED or order.status == "cancelled")
+    ):
+        reactivate_track_id = local_order.track_id
     await show_screen(
         target,
         container,
@@ -272,6 +281,7 @@ async def _show_order_card(
             order_url=_order_url(container, order.order_id),
             can_cancel_order=can_cancel_order,
             cancellable_ticket_ids=cancellable_ticket_ids,
+            reactivate_track_id=reactivate_track_id,
         ),
         parse_mode="HTML",
     )

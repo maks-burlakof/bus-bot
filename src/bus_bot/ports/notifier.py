@@ -22,6 +22,13 @@ class Notifier(Protocol):
         ticket_url: str,
         *,
         auto_book: bool = False,
+        retry: bool = False,
+    ) -> DeliveryResult: ...
+
+    async def send_auto_book_disabled_before_departure(
+        self,
+        user: User,
+        track: TrackedRide,
     ) -> DeliveryResult: ...
 
     async def send_auto_book_progress(
