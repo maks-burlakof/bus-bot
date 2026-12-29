@@ -77,8 +77,8 @@ the **Access requests** screen with «✉️ Написать». The applicant r
 admin chat with the applicant's name, user id, and username, plus buttons to
 answer again or to approve, reject, or ban the request. Every admin message has
 the same reply button for the applicant, so the administrator and the applicant
-can exchange messages until the request is decided. The chat works only for
-pending and rejected requests: once a request is approved or banned, its stale
+can exchange messages while the request is pending. The chat works only for
+pending requests: once a request is approved, rejected, or banned, its stale
 reply buttons report that the request is already decided.
 
 ### Access history

@@ -86,7 +86,6 @@ class AccessCB(CallbackData, prefix="access"):
 
 
 class AccessReplyCB(CallbackData, prefix="areply"):
-    action: str
     request_id: int
 
 

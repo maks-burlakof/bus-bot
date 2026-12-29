@@ -362,9 +362,11 @@ async def access_history_callback(
     callback: CallbackQuery,
     callback_data: AccessHistoryCB,
     container: Container,
+    state: FSMContext,
 ) -> None:
     if not await ensure_admin_callback(callback, container):
         return
+    await state.clear()
     if callback_data.action == "ask_approve":
         request = await container.db.access_requests.get(callback_data.request_id)
         user = await container.get_user(request.user_id) if request is not None else None
@@ -666,6 +668,7 @@ async def admin_callback(
 ) -> None:
     if not await ensure_admin_callback(callback, container):
         return
+    await state.clear()
     action = callback_data.action
     if action == "users":
         await state.clear()
@@ -763,9 +766,11 @@ async def admin_user_callback(
     callback: CallbackQuery,
     callback_data: AdminUserCB,
     container: Container,
+    state: FSMContext,
 ) -> None:
     if not await ensure_admin_callback(callback, container):
         return
+    await state.clear()
     action = callback_data.action
     page = max(0, callback_data.page)
     if action == "back_list":
@@ -849,9 +854,11 @@ async def logs_callback(
     callback: CallbackQuery,
     callback_data: LogsCB,
     container: Container,
+    state: FSMContext,
 ) -> None:
     if not await ensure_admin_callback(callback, container):
         return
+    await state.clear()
     level = callback_data.level if callback_data.level in LOG_LEVELS else "all"
     page = max(0, callback_data.page)
     if callback_data.action == "refresh":
