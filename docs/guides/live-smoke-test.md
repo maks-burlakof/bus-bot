@@ -48,8 +48,12 @@ gh workflow run live-smoke.yml --ref main
 The workflow installs the `smoke` group, seeds an invite code, starts the bot,
 sends [`/start`](../reference/telegram.md#start) and
 [`/register`](../reference/telegram.md#register), sends the invite code, and
-asserts the registration confirmation. Invite-code and registration behavior is
-described in [Users and access](../learn/users-and-access.md#registration).
+asserts the registration confirmation. The bot runs against a throwaway SQLite
+database in a temporary directory, with
+[`DB_BACKEND`](../reference/configuration.md#db_backend)=`sqlite`; the smoke
+never touches the real configured database or the MongoDB backend. Invite-code
+and registration behavior is described in
+[Users and access](../learn/users-and-access.md#registration).
 
 ## Check
 
