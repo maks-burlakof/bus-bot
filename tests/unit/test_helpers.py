@@ -237,4 +237,5 @@ def test_format_access_history() -> None:
     active = format_access_history_entry(request, _user(active=True), catalog, timezone=tz)
     assert "уже получил доступ" in active
     empty = format_access_history_page("", total=0, page=0, total_pages=1)
-    assert "ещё не было" in empty
+    assert "История заявок" in empty
+    assert "Записей: 0" in empty

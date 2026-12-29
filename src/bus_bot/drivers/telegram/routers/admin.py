@@ -13,7 +13,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message, ReplyKeyboardRemove
 
 from bus_bot.domain.constants import MAX_AUTO_BOOK_TRACK_LIMIT, MAX_NOTIFY_LIMIT, MAX_TRACK_LIMIT
-from bus_bot.domain.models import AccessRequestStatus, AtlasAccountStatus, User, UserRole
+from bus_bot.domain.models import AtlasAccountStatus, User, UserRole
 from bus_bot.drivers.telegram.callbacks import AccessHistoryCB, AdminCB, AdminUserCB, LogsCB
 from bus_bot.drivers.telegram.helpers import (
     ensure_admin_callback,
@@ -339,25 +339,13 @@ async def show_access_history(
         )
         for item in page_items
     ]
-    page_entries = [
-        (item.request.id, _history_button_label(item)) for item in page_items if _can_approve_rejected(item)
-    ]
+    page_entries = [(item.request.id, _history_button_label(item)) for item in page_items if item.can_approve_rejected]
     await show_screen(
         target,
         container,
         format_access_history_page("\n\n".join(parts), total=len(history), page=page, total_pages=total_pages),
         reply_markup=access_history_keyboard(page_entries, page=page, total_pages=total_pages),
         parse_mode="HTML",
-    )
-
-
-def _can_approve_rejected(item: AccessHistoryEntry) -> bool:
-    user = item.user
-    return (
-        item.request.status is AccessRequestStatus.REJECTED
-        and user is not None
-        and not user.is_active
-        and not item.is_banned
     )
 
 
@@ -384,7 +372,9 @@ async def access_history_callback(
         callback.from_user.id,
     )
     if outcome.decision is AccessDecision.FORBIDDEN:
-        await callback.answer(container.catalog.get("admin_user_unavailable"), show_alert=True)
+        key = "access_history_revoked" if outcome.user is not None else "admin_user_unavailable"
+        await callback.answer(container.catalog.get(key), show_alert=True)
+        await show_access_history(callback, container, page=callback_data.page)
         return
     if outcome.decision is not AccessDecision.APPROVED:
         key = "no_records"
@@ -393,6 +383,7 @@ async def access_history_callback(
         elif outcome.decision is AccessDecision.NOT_REJECTED:
             key = "access_history_already"
         await callback.answer(container.catalog.get(key), show_alert=True)
+        await show_access_history(callback, container, page=callback_data.page)
         return
     request = outcome.request
     if request is None:

@@ -65,10 +65,12 @@ one pending request per user. A rejected user cannot create another request for
 approved when an administrator presses approve, which activates the user, or
 when the user registers with an invite code.
 
+### Access history
+
 The **Access requests** screen has a «🕘 Просмотр истории» button that opens the
-decided requests, newest decision first, with the user, status, creation time,
-decision time, and deciding administrator. **Access history** keeps one entry
-per decided request and paginates the list. Every rejected request for an
+**Access history**: decided requests, newest decision first, with the user,
+status, creation time, decision time, and deciding administrator. It keeps one
+entry per decided request and paginates the list. Every rejected request for an
 inactive, non-banned user has an «✅ Одобрить» button: approving it later changes
 the request status to `approved`, closes any newer pending request, activates
 the user, and sends the same welcome message and main menu as an immediate
