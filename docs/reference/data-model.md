@@ -1,6 +1,6 @@
 # Data model
 
-SQLite schema version 7 is defined in
+SQLite schema version 8 is defined in
 `src/bus_bot/adapters/db/migrations.py`; MongoDB implements the same `Database`
 port in `src/bus_bot/adapters/db/mongodb.py`. Timestamps are UTC; travel dates
 are `YYYY-MM-DD` and departure times are `HH:MM`. SQLite uses foreign keys with
@@ -28,10 +28,13 @@ A partial unique index keeps one active subscription per user and date. Learn:
 Watched departures: `user_id`, `travel_date`, `city_from`, `city_to`,
 `departure_time`, `status` (`active`, `found`, `booked`, `expired`,
 `cancelled`), `checks_count`, `last_checked_at`, `last_free_seats`,
-`last_price`, `auto_book`, `created_at`, `updated_at`, `found_at`, with
-`city_from <> city_to`. A partial unique index prevents duplicate active tracks
-for the same user, date, route, and departure time. Learn:
-[Tracked ride](../learn/tracking-and-reminders.md#tracked-ride).
+`last_price`, `auto_book`, `created_at`, `updated_at`, `found_at`, `retry_at`,
+`auto_book_disabled_at`, with `city_from <> city_to`. `retry_at` is the earliest
+next check after a failed auto-book attempt; `auto_book_disabled_at` records
+the one-time bot cutoff before departure. A partial unique index prevents
+duplicate active tracks for the same user, date, route, and departure time.
+Learn: [Tracked ride](../learn/tracking-and-reminders.md#tracked-ride) and
+[Auto-book before departure](../learn/tracking-and-reminders.md#auto-book-before-departure).
 
 ## search_history
 

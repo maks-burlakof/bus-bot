@@ -131,6 +131,7 @@
 /learn/ride-search/#search-history
 /learn/ride-search/#search-rules
 /learn/tracking-and-reminders/
+/learn/tracking-and-reminders/#auto-book-before-departure
 /learn/tracking-and-reminders/#notification-delivery
 /learn/tracking-and-reminders/#notify-job
 /learn/tracking-and-reminders/#notify-subscription
