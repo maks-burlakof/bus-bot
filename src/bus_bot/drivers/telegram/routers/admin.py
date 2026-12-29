@@ -13,7 +13,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message, ReplyKeyboardRemove
 
 from bus_bot.domain.constants import MAX_AUTO_BOOK_TRACK_LIMIT, MAX_NOTIFY_LIMIT, MAX_TRACK_LIMIT
-from bus_bot.domain.models import AtlasAccountStatus, User, UserRole
+from bus_bot.domain.models import AccessRequestStatus, AtlasAccountStatus, User, UserRole
 from bus_bot.drivers.telegram.callbacks import AccessHistoryCB, AdminCB, AdminUserCB, LogsCB
 from bus_bot.drivers.telegram.helpers import (
     ensure_admin_callback,
@@ -32,6 +32,7 @@ from bus_bot.drivers.telegram.helpers import (
     send_main_menu_to_chat,
 )
 from bus_bot.drivers.telegram.keyboards import (
+    access_history_confirm_keyboard,
     access_history_keyboard,
     access_keyboard,
     access_requests_keyboard,
@@ -363,6 +364,25 @@ async def access_history_callback(
     container: Container,
 ) -> None:
     if not await ensure_admin_callback(callback, container):
+        return
+    if callback_data.action == "ask_approve":
+        request = await container.db.access_requests.get(callback_data.request_id)
+        user = await container.get_user(request.user_id) if request is not None else None
+        if request is None or user is None:
+            await callback.answer(container.catalog.get("no_records"), show_alert=True)
+            return
+        if request.status is not AccessRequestStatus.REJECTED:
+            await callback.answer(container.catalog.get("access_history_already"), show_alert=True)
+            await show_access_history(callback, container, page=callback_data.page)
+            return
+        await callback.answer()
+        await show_screen(
+            callback,
+            container,
+            container.catalog.get("access_confirm_approve") % (user.display_name, user.user_id),
+            reply_markup=access_history_confirm_keyboard(callback_data.request_id, page=callback_data.page),
+            parse_mode=None,
+        )
         return
     if callback_data.action != "approve":
         await callback.answer(container.catalog.get("no_records"))

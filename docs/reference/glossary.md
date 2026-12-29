@@ -100,6 +100,13 @@ button: user, status, creation and decision time, and deciding administrator.
 _Avoid_: Access log, request archive. Home:
 [Access history](../learn/users-and-access.md#access-history).
 
+## Access chat
+
+A message exchange between an administrator and an applicant, started from an
+**Access request** with «✉️ Написать» and continued with «💬 Ответить на
+сообщение», while the request is `pending` or `rejected`. _Avoid_: Support
+ticket, dialogue. Home: [Access chat](../learn/users-and-access.md#access-chat).
+
 ## Banned user
 
 A user stored in `banned_users` whose updates the bot ignores. _Avoid_: Blocked

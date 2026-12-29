@@ -20,6 +20,7 @@ from bus_bot.drivers.telegram.callbacks import (
     AccessCB,
     AccessHistoryCB,
     AccessMenuCB,
+    AccessReplyCB,
     AdminCB,
     AdminUserCB,
     AtlasCB,
@@ -72,11 +73,20 @@ def code_cancel_keyboard() -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
-def access_request_keyboard(request_id: int) -> InlineKeyboardMarkup:
+def access_request_keyboard(
+    request_id: int,
+    *,
+    message_label: str = "✉️ Написать",
+    show_admin_back: bool = False,
+) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(
         text="✅ Разрешить",
-        callback_data=AccessCB(action="approve", request_id=request_id),
+        callback_data=AccessCB(action="ask_approve", request_id=request_id),
+    )
+    builder.button(
+        text=message_label,
+        callback_data=AccessCB(action="message", request_id=request_id),
     )
     builder.button(
         text="❌ Запретить",
@@ -86,7 +96,51 @@ def access_request_keyboard(request_id: int) -> InlineKeyboardMarkup:
         text="⛔️ Запретить и заблокировать",
         callback_data=AccessCB(action="ban", request_id=request_id),
     )
+    if show_admin_back:
+        builder.row(
+            InlineKeyboardButton(
+                text="← В админку",
+                callback_data=MenuCB(action="admin").pack(),
+            )
+        )
     builder.adjust(1)
+    return builder.as_markup()
+
+
+def access_confirm_keyboard(request_id: int) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(
+        text="✅ Да, разрешить",
+        callback_data=AccessCB(action="approve", request_id=request_id),
+    )
+    builder.button(
+        text="❌ Отмена",
+        callback_data=AdminCB(action="access"),
+    )
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def access_history_confirm_keyboard(request_id: int, *, page: int = 0) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(
+        text="✅ Да, одобрить",
+        callback_data=AccessHistoryCB(action="approve", request_id=request_id, page=page),
+    )
+    builder.button(
+        text="❌ Отмена",
+        callback_data=AdminCB(action="access_history", page=page),
+    )
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def access_reply_keyboard(request_id: int) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(
+        text="💬 Ответить на сообщение",
+        callback_data=AccessReplyCB(action="reply", request_id=request_id),
+    )
     return builder.as_markup()
 
 
@@ -906,7 +960,11 @@ def access_requests_keyboard(entries: list[tuple[int, str]]) -> InlineKeyboardMa
         builder.row(
             InlineKeyboardButton(
                 text=f"✅ {label}",
-                callback_data=AccessCB(action="approve", request_id=request_id).pack(),
+                callback_data=AccessCB(action="ask_approve", request_id=request_id).pack(),
+            ),
+            InlineKeyboardButton(
+                text="✉️",
+                callback_data=AccessCB(action="message", request_id=request_id).pack(),
             ),
             InlineKeyboardButton(
                 text="❌",
@@ -943,7 +1001,7 @@ def access_history_keyboard(
         builder.row(
             InlineKeyboardButton(
                 text=f"✅ Одобрить {label}"[:64],
-                callback_data=AccessHistoryCB(action="approve", request_id=request_id, page=page).pack(),
+                callback_data=AccessHistoryCB(action="ask_approve", request_id=request_id, page=page).pack(),
             )
         )
     navigation: list[InlineKeyboardButton] = []

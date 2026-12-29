@@ -36,8 +36,11 @@ from bus_bot.drivers.telegram.keyboards import (
     AUTOBOOK_BUTTON,
     CANCEL_BUTTON,
     TICKETS_BUTTON,
+    access_confirm_keyboard,
+    access_history_confirm_keyboard,
     access_history_keyboard,
     access_keyboard,
+    access_reply_keyboard,
     access_request_keyboard,
     access_requests_keyboard,
     admin_keyboard,
@@ -284,12 +287,31 @@ def test_access_keyboards() -> None:
     request = access_request_keyboard(7)
     assert [button.text for row in request.inline_keyboard for button in row] == [
         "✅ Разрешить",
+        "✉️ Написать",
         "❌ Запретить",
         "⛔️ Запретить и заблокировать",
     ]
     callback = AccessCB.unpack(request.inline_keyboard[0][0].callback_data)
-    assert callback.action == "approve"
+    assert callback.action == "ask_approve"
     assert callback.request_id == 7
+    message_callback = AccessCB.unpack(request.inline_keyboard[1][0].callback_data)
+    assert message_callback.action == "message"
+    reply_request = access_request_keyboard(7, message_label="✉️ Ответить", show_admin_back=True)
+    assert "✉️ Ответить" in [button.text for row in reply_request.inline_keyboard for button in row]
+    assert "← В админку" in [button.text for row in reply_request.inline_keyboard for button in row]
+    confirm = access_confirm_keyboard(7)
+    assert [button.text for row in confirm.inline_keyboard for button in row] == [
+        "✅ Да, разрешить",
+        "❌ Отмена",
+    ]
+    confirm_callback = AccessCB.unpack(confirm.inline_keyboard[0][0].callback_data or "")
+    assert (confirm_callback.action, confirm_callback.request_id) == ("approve", 7)
+    history_confirm = access_history_confirm_keyboard(7, page=2)
+    history_confirm_buttons = [button.text for row in history_confirm.inline_keyboard for button in row]
+    assert history_confirm_buttons == ["✅ Да, одобрить", "❌ Отмена"]
+    reply = access_reply_keyboard(7)
+    assert [button.text for row in reply.inline_keyboard for button in row] == ["💬 Ответить на сообщение"]
+    assert reply.inline_keyboard[0][0].callback_data is not None
 
 
 def test_admin_keyboards() -> None:
@@ -339,7 +361,7 @@ def test_admin_keyboards() -> None:
     history_buttons = [button.text for row in history_keyboard.inline_keyboard for button in row]
     assert "✅ Одобрить User" in history_buttons
     approve_callback = AccessHistoryCB.unpack(history_keyboard.inline_keyboard[0][0].callback_data or "")
-    assert (approve_callback.action, approve_callback.request_id, approve_callback.page) == ("approve", 5, 1)
+    assert (approve_callback.action, approve_callback.request_id, approve_callback.page) == ("ask_approve", 5, 1)
     history_callbacks = [
         button.callback_data for row in history_keyboard.inline_keyboard for button in row if button.callback_data
     ]

@@ -12,8 +12,9 @@ contains:
 
 - **Users** — active, inactive, and banned users with per-user settings;
 - **Access requests** — pending requests with approve, reject, and ban buttons,
-  plus the «🕘 Просмотр истории» screen for decided requests where a rejected
-  request can be approved later;
+  a «✉️ Написать» button that opens a chat with the applicant, and the
+  «🕘 Просмотр истории» screen for decided requests where a rejected request can
+  be approved later; approval asks for a second confirmation;
 - **Invite codes** — list, create ten codes, or recreate all codes;
 - **Database view** — a read-only summary of users, active notify dates, and
   tracks;

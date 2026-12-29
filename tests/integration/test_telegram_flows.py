@@ -37,6 +37,7 @@ from bus_bot.drivers.telegram.callbacks import (
     AccessCB,
     AccessHistoryCB,
     AccessMenuCB,
+    AccessReplyCB,
     AdminCB,
     AdminUserCB,
     AtlasCB,
@@ -290,6 +291,15 @@ async def test_access_request_approved_flow(
     assert any("просит доступ" in text for text in _texts(admin_chat))
 
     admin = bot_env.user(999999).in_(999999)
+    admin_chat = bot_env.chat(999999)
+    await admin.click(AccessCB(action="ask_approve", request_id=request.id).pack())
+    assert admin_chat.messages[-1].text is not None
+    assert "Подтверди доступ" in admin_chat.messages[-1].text
+    confirm_message = admin_chat.messages[-1]
+    assert confirm_message.reply_markup is not None
+    confirm_buttons = [button.text for row in confirm_message.reply_markup.inline_keyboard for button in row]
+    assert "✅ Да, разрешить" in confirm_buttons
+    assert "❌ Отмена" in confirm_buttons
     await admin.click(AccessCB(action="approve", request_id=request.id).pack())
     user = await anonymous_container.db.users.get(user_id)
     assert user is not None and user.is_active
@@ -347,6 +357,15 @@ async def test_access_history_approves_rejected_request(
     history_buttons = [button.text for row in history_message.reply_markup.inline_keyboard for button in row]
     assert any(text.startswith("✅ Одобрить") for text in history_buttons)
 
+    await admin.click(AccessHistoryCB(action="ask_approve", request_id=request.id, page=0).pack())
+    confirm_text = admin_chat.messages[-1].text
+    assert confirm_text is not None
+    assert "Подтверди доступ" in confirm_text
+    confirm_message = admin_chat.messages[-1]
+    assert confirm_message.reply_markup is not None
+    confirm_buttons = [button.text for row in confirm_message.reply_markup.inline_keyboard for button in row]
+    assert "✅ Да, одобрить" in confirm_buttons
+
     await admin.click(AccessHistoryCB(action="approve", request_id=request.id, page=0).pack())
     user = await anonymous_container.db.users.get(user_id)
     assert user is not None and user.is_active
@@ -356,6 +375,73 @@ async def test_access_history_approves_rejected_request(
     updated_text = admin_chat.messages[-1].text
     assert updated_text is not None
     assert "Одобрена" in updated_text
+
+
+async def test_access_request_message_chat_flow(
+    bot_user,
+    bot_chat,
+    bot_env,
+    anonymous_container: Container,
+) -> None:
+    await bot_user.send(ACCESS_REQUEST_BUTTON)
+    user_id = bot_user.user.id
+    request = await anonymous_container.db.access_requests.get_pending(user_id)
+    assert request is not None
+    admin = bot_env.user(999999).in_(999999)
+    admin_chat = bot_env.chat(999999)
+
+    request_message = admin_chat.messages[-1]
+    assert request_message.reply_markup is not None
+    request_buttons = [button.text for row in request_message.reply_markup.inline_keyboard for button in row]
+    assert "✉️ Написать" in request_buttons
+
+    await admin.click(AccessCB(action="message", request_id=request.id).pack())
+    assert any("Напиши сообщение пользователю" in text for text in _texts(admin_chat))
+    await admin.send("Уточни, пожалуйста, кто ты?")
+    assert any("Сообщение отправлено" in text for text in _texts(admin_chat))
+
+    user_message = bot_chat.messages[-1]
+    assert user_message.text is not None
+    assert "Админ спрашивает насчёт вашей заявки" in user_message.text
+    assert "Уточни, пожалуйста, кто ты?" in user_message.text
+    assert user_message.reply_markup is not None
+    reply_buttons = [button.text for row in user_message.reply_markup.inline_keyboard for button in row]
+    assert "💬 Ответить на сообщение" in reply_buttons
+
+    await bot_user.click(AccessReplyCB(action="reply", request_id=request.id).pack())
+    assert any("Напиши ответ админу" in text for text in _texts(bot_chat))
+    await bot_user.send("Я Ваня, друг админа")
+    assert any("Ответ отправлен админу" in text for text in _texts(bot_chat))
+    assert any("Я Ваня, друг админа" in text for text in _texts(admin_chat))
+
+    await admin.click(AccessCB(action="message", request_id=request.id).pack())
+    await admin.send("Ок, сейчас пущу")
+    assert any("Ок, сейчас пущу" in text for text in _texts(bot_chat))
+
+
+async def test_access_chat_closed_after_approval(
+    bot_user,
+    bot_chat,
+    bot_env,
+    anonymous_container: Container,
+) -> None:
+    await bot_user.send(ACCESS_REQUEST_BUTTON)
+    request = await anonymous_container.db.access_requests.get_pending(bot_user.user.id)
+    assert request is not None
+    admin = bot_env.user(999999).in_(999999)
+    admin_chat = bot_env.chat(999999)
+    await admin.click(AccessCB(action="message", request_id=request.id).pack())
+    await admin.send("Вопрос до решения")
+    assert any("Админ спрашивает" in text for text in _texts(bot_chat))
+    await admin.click(AccessCB(action="ask_approve", request_id=request.id).pack())
+    await admin.click(AccessCB(action="approve", request_id=request.id).pack())
+    assert any("А вот и список" in text for text in _texts(bot_chat))
+
+    before_bot = len(bot_chat.messages)
+    await bot_user.click(AccessReplyCB(action="reply", request_id=request.id).pack())
+    assert len(bot_chat.messages) == before_bot
+    assert not any("Напиши ответ админу" in text for text in _texts(bot_chat))
+    assert admin_chat.messages[-1].text is not None
 
 
 async def test_access_history_empty(
