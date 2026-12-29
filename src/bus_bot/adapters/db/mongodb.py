@@ -160,6 +160,8 @@ def _track(doc: Document) -> TrackedRide:
         updated_at=_dt(doc["updated_at"]),
         found_at=_opt_dt(doc.get("found_at")),
         auto_book=bool(doc.get("auto_book", False)),
+        retry_at=_opt_dt(doc.get("retry_at")),
+        auto_book_disabled_at=_opt_dt(doc.get("auto_book_disabled_at")),
     )
 
 
@@ -987,6 +989,8 @@ class MongoTrackRepository:
                 "updated_at": now,
                 "found_at": None,
                 "auto_book": False,
+                "retry_at": None,
+                "auto_book_disabled_at": None,
             }
         )
         return TrackedRide(
@@ -1005,6 +1009,8 @@ class MongoTrackRepository:
             updated_at=now,
             found_at=None,
             auto_book=False,
+            retry_at=None,
+            auto_book_disabled_at=None,
         )
 
     async def update_status(
@@ -1019,6 +1025,61 @@ class MongoTrackRepository:
         document = await self.collection.find_one_and_update(
             {"_id": track_id, "status": "active"},
             {"$set": values},
+            return_document=ReturnDocument.AFTER,
+        )
+        return _track(document) if document else None
+
+    async def reactivate(
+        self,
+        track_id: int,
+        user_id: int,
+        now: datetime,
+    ) -> TrackedRide | None:
+        document = await self.collection.find_one_and_update(
+            {
+                "_id": track_id,
+                "user_id": user_id,
+                "status": {"$in": ["found", "booked", "cancelled"]},
+            },
+            {
+                "$set": {
+                    "status": TrackStatus.ACTIVE.value,
+                    "checks_count": 0,
+                    "found_at": None,
+                    "retry_at": now,
+                    "updated_at": now,
+                }
+            },
+            return_document=ReturnDocument.AFTER,
+        )
+        return _track(document) if document else None
+
+    async def schedule_retry(
+        self,
+        track_id: int,
+        retry_at: datetime,
+        now: datetime,
+    ) -> TrackedRide | None:
+        document = await self.collection.find_one_and_update(
+            {"_id": track_id, "status": {"$in": ["active", "found"]}},
+            {"$set": {"status": TrackStatus.ACTIVE.value, "retry_at": retry_at, "updated_at": now}},
+            return_document=ReturnDocument.AFTER,
+        )
+        return _track(document) if document else None
+
+    async def disable_auto_book_for_departure(
+        self,
+        track_id: int,
+        now: datetime,
+    ) -> TrackedRide | None:
+        document = await self.collection.find_one_and_update(
+            {
+                "_id": track_id,
+                "status": "active",
+                "auto_book": True,
+                "auto_book_disabled_at": None,
+            },
+            {"$set": {"auto_book": False, "auto_book_disabled_at": now, "updated_at": now}},
             return_document=ReturnDocument.AFTER,
         )
         return _track(document) if document else None

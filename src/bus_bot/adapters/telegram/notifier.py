@@ -6,6 +6,7 @@ from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 
 from bus_bot.domain.models import AutoBookOrder, TrackedRide, User
 from bus_bot.drivers.telegram.formatters import (
+    format_auto_book_disabled_before_departure,
     format_auto_book_failure,
     format_auto_book_progress,
     format_auto_book_success,
@@ -14,6 +15,7 @@ from bus_bot.drivers.telegram.formatters import (
 )
 from bus_bot.drivers.telegram.keyboards import (
     access_request_keyboard,
+    auto_book_disabled_keyboard,
     auto_book_success_keyboard,
     buy_ticket_reminder_keyboard,
 )
@@ -109,12 +111,28 @@ class AiogramNotifier:
         ticket_url: str,
         *,
         auto_book: bool = False,
+        retry: bool = False,
     ) -> DeliveryResult:
         return await self._send(
             user.chat_id,
-            format_track_notification(track, auto_book=auto_book),
+            format_track_notification(track, auto_book=auto_book, retry=retry),
             parse_mode="Markdown",
-            reply_markup=buy_ticket_reminder_keyboard(ticket_url),
+            reply_markup=buy_ticket_reminder_keyboard(
+                ticket_url,
+                track_id=None if auto_book else track.id,
+            ),
+        )
+
+    async def send_auto_book_disabled_before_departure(
+        self,
+        user: User,
+        track: TrackedRide,
+    ) -> DeliveryResult:
+        return await self._send(
+            user.chat_id,
+            format_auto_book_disabled_before_departure(track),
+            parse_mode="HTML",
+            reply_markup=auto_book_disabled_keyboard(track.id),
         )
 
     async def send_auto_book_progress(
@@ -171,7 +189,7 @@ class AiogramNotifier:
             format_auto_book_success(order),
             message_id=message_id,
             parse_mode="HTML",
-            reply_markup=auto_book_success_keyboard(order.id, order_url),
+            reply_markup=auto_book_success_keyboard(order.id, order_url, track_id=order.track_id),
         )
 
     async def send_announcement(self, user: User, text: str) -> DeliveryResult:

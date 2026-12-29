@@ -121,6 +121,8 @@ class RecordingNotifier:
     notify: list[tuple[User, date]] = field(default_factory=list)
     seats: list[tuple[User, TrackedRide, str]] = field(default_factory=list)
     seats_auto_book: list[bool] = field(default_factory=list)
+    seats_retry: list[bool] = field(default_factory=list)
+    auto_book_disabled: list[tuple[User, TrackedRide]] = field(default_factory=list)
     auto_book_failures: list[tuple[User, TrackedRide, str]] = field(default_factory=list)
     auto_book_success: list[tuple[User, AutoBookOrder, str]] = field(default_factory=list)
     auto_book_progress: list[tuple[User, TrackedRide, int]] = field(default_factory=list)
@@ -143,9 +145,19 @@ class RecordingNotifier:
         ticket_url: str,
         *,
         auto_book: bool = False,
+        retry: bool = False,
     ) -> DeliveryResult:
         self.seats.append((user, track, ticket_url))
         self.seats_auto_book.append(auto_book)
+        self.seats_retry.append(retry)
+        return DeliveryResult(ok=True)
+
+    async def send_auto_book_disabled_before_departure(
+        self,
+        user: User,
+        track: TrackedRide,
+    ) -> DeliveryResult:
+        self.auto_book_disabled.append((user, track))
         return DeliveryResult(ok=True)
 
     async def send_auto_book_progress(

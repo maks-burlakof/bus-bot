@@ -37,7 +37,13 @@ from bus_bot.drivers.telegram.keyboards import (
 )
 from bus_bot.drivers.telegram.routers.autobook import handle_track_autobook
 from bus_bot.drivers.telegram.screen import show_screen
-from bus_bot.use_cases.tracking import AddTrackResult, CheckTrackResult, PrepareTrackResult, RemoveTrackOutcome
+from bus_bot.use_cases.tracking import (
+    AddTrackResult,
+    CheckTrackResult,
+    PrepareTrackResult,
+    ReactivateTrackResult,
+    RemoveTrackOutcome,
+)
 
 if TYPE_CHECKING:
     from bus_bot.bootstrap import Container
@@ -223,6 +229,29 @@ async def track_callback(
         return
     if action == "autobook":
         await handle_track_autobook(callback, callback_data.track_id, container, state)
+        return
+    if action == "autobook_on":
+        await handle_track_autobook(callback, callback_data.track_id, container, state, enable=True)
+        return
+    if action == "reactivate":
+        reactivated = await container.reactivate_track(callback_data.track_id, user_id)
+        if reactivated.result is ReactivateTrackResult.REACTIVATED:
+            await callback.answer(container.catalog.get("track_reactivated"))
+            await show_track(callback, container)
+            return
+        if reactivated.result is ReactivateTrackResult.ALREADY_ACTIVE:
+            await callback.answer(container.catalog.get("track_already_active"))
+            return
+        if reactivated.result is ReactivateTrackResult.LIMIT_EXCEEDED:
+            await callback.answer(
+                container.catalog.dynamic("track_exceeded")(reactivated.limit),
+                show_alert=True,
+            )
+            return
+        if reactivated.result is ReactivateTrackResult.DEPARTED:
+            await callback.answer(container.catalog.get("track_departed"), show_alert=True)
+            return
+        await callback.answer(container.catalog.get("no_records"))
         return
     if action == "check":
         try:

@@ -47,7 +47,8 @@ _USER_COLUMNS = (
 _NOTIFY_COLUMNS = "id, user_id, travel_date, status, created_at, notified_at"
 _TRACK_COLUMNS = (
     "id, user_id, travel_date, city_from, city_to, departure_time, status, "
-    "checks_count, last_checked_at, last_free_seats, last_price, created_at, updated_at, found_at, auto_book"
+    "checks_count, last_checked_at, last_free_seats, last_price, created_at, updated_at, found_at, auto_book, "
+    "retry_at, auto_book_disabled_at"
 )
 _SEARCH_COLUMNS = "id, user_id, travel_date, city_from, city_to, use_count, created_at, last_used_at"
 _FAVORITE_COLUMNS = "id, user_id, city_from, city_to, label, created_at"
@@ -341,6 +342,8 @@ def _track_from_row(row: aiosqlite.Row) -> TrackedRide:
         updated_at=_dt(row["updated_at"]),
         found_at=_dt(row["found_at"]) if row["found_at"] else None,
         auto_book=_bool(int(row["auto_book"])),
+        retry_at=_dt(row["retry_at"]) if row["retry_at"] else None,
+        auto_book_disabled_at=_dt(row["auto_book_disabled_at"]) if row["auto_book_disabled_at"] else None,
     )
 
 
@@ -361,6 +364,10 @@ def _track_from_prefixed(row: aiosqlite.Row, prefix: str) -> TrackedRide:
         updated_at=_dt(row[f"{prefix}updated_at"]),
         found_at=_dt(row[f"{prefix}found_at"]) if row[f"{prefix}found_at"] else None,
         auto_book=_bool(int(row[f"{prefix}auto_book"])),
+        retry_at=_dt(row[f"{prefix}retry_at"]) if row[f"{prefix}retry_at"] else None,
+        auto_book_disabled_at=(
+            _dt(row[f"{prefix}auto_book_disabled_at"]) if row[f"{prefix}auto_book_disabled_at"] else None
+        ),
     )
 
 
@@ -837,7 +844,8 @@ class SqliteTrackRepository:
             "t.checks_count AS t_checks_count, t.last_checked_at AS t_last_checked_at, "
             "t.last_free_seats AS t_last_free_seats, t.last_price AS t_last_price, "
             "t.created_at AS t_created_at, t.updated_at AS t_updated_at, t.found_at AS t_found_at, "
-            "t.auto_book AS t_auto_book, "
+            "t.auto_book AS t_auto_book, t.retry_at AS t_retry_at, "
+            "t.auto_book_disabled_at AS t_auto_book_disabled_at, "
             "u.user_id AS u_user_id, u.chat_id AS u_chat_id, u.username AS u_username, "
             "u.first_name AS u_first_name, u.last_name AS u_last_name, "
             "u.language_code AS u_language_code, u.is_active AS u_is_active, u.role AS u_role, "
@@ -957,6 +965,53 @@ class SqliteTrackRepository:
                 "UPDATE tracked_rides SET status = ?, updated_at = ? WHERE id = ?",
                 (status.value, stamp, track_id),
             )
+        return await self.get(track_id)
+
+    async def reactivate(
+        self,
+        track_id: int,
+        user_id: int,
+        now: datetime,
+    ) -> TrackedRide | None:
+        stamp = _iso(now)
+        updated = await self._db.execute_rowcount(
+            "UPDATE tracked_rides SET status = 'active', checks_count = 0, found_at = NULL, "
+            "retry_at = ?, updated_at = ? WHERE id = ? AND user_id = ? "
+            "AND status IN ('found', 'booked', 'cancelled')",
+            (stamp, stamp, track_id, user_id),
+        )
+        if updated == 0:
+            return None
+        return await self.get(track_id)
+
+    async def schedule_retry(
+        self,
+        track_id: int,
+        retry_at: datetime,
+        now: datetime,
+    ) -> TrackedRide | None:
+        updated = await self._db.execute_rowcount(
+            "UPDATE tracked_rides SET status = 'active', retry_at = ?, updated_at = ? "
+            "WHERE id = ? AND status IN ('active', 'found')",
+            (_iso(retry_at), _iso(now), track_id),
+        )
+        if updated == 0:
+            return None
+        return await self.get(track_id)
+
+    async def disable_auto_book_for_departure(
+        self,
+        track_id: int,
+        now: datetime,
+    ) -> TrackedRide | None:
+        stamp = _iso(now)
+        updated = await self._db.execute_rowcount(
+            "UPDATE tracked_rides SET auto_book = 0, auto_book_disabled_at = ?, updated_at = ? "
+            "WHERE id = ? AND status = 'active' AND auto_book = 1 AND auto_book_disabled_at IS NULL",
+            (stamp, stamp, track_id),
+        )
+        if updated == 0:
+            return None
         return await self.get(track_id)
 
     async def delete(self, track_id: int) -> bool:
