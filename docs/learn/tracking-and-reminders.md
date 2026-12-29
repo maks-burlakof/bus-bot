@@ -70,6 +70,15 @@ The list shows active tracks, including how many tracks share the same route.
 Expired, cancelled, found, and booked history is trimmed to the most recent five
 inactive tracks per user.
 
+A track in `found`, `booked`, or `cancelled` status can be returned to tracking
+with the «🔄 Вернуть в отслеживание» button. The button appears on the
+seats-available notification, the auto-book success message, the message shown
+after cancelling an auto-book order, and the cancelled order card in [My
+tickets](my-tickets.md). Reactivation works only before departure, checks the
+user [track limit](users-and-access.md#user-limits), refuses when another
+active track already watches the same departure, resets the check counter,
+keeps the `auto_book` flag, and schedules the track for the next track job run.
+
 ## Track status
 
 A **Tracked ride** moves through these statuses:
@@ -78,9 +87,9 @@ A **Tracked ride** moves through these statuses:
 | --- | --- |
 | `active` | The track job is still watching the departure |
 | `found` | A seats-available notification was delivered; waiting for the user or auto-book |
-| `booked` | Auto-book created an order for this track |
+| `booked` | Auto-book created an order for this track; the track can be returned to tracking from the success message or after cancelling the order |
 | `expired` | The departure time has passed |
-| `cancelled` | The user removed the track |
+| `cancelled` | The user removed the track; it can be returned to tracking before departure |
 
 ## Track job
 
@@ -102,8 +111,30 @@ The bot sends the seats-available message with a ticket link. If Telegram
 delivers it, the track becomes `found`. If the track has the `auto_book` flag and
 the user has **Auto-book permission**, the bot instead hands the track to the
 booking flow; see [Auto-book](../auto-book.md). A successful booking marks the
-track `booked`. A failed auto-book attempt marks it `found` when the seats
-message was delivered, so the track is not retried automatically.
+track `booked`.
+
+When auto-book fails, including when Atlasbus answers `409` and the seat is
+already taken, the track stays or returns to `active` and the bot sets
+`retry_at` five minutes ahead (`AUTO_BOOK_RETRY_PAUSE_SECONDS`). The track job
+skips a track while `retry_at` is in the future. When seats appear again, the
+bot sends the seats notification with the wording «Место снова появилось —
+пробую забронировать билет» and retries auto-book; the track keeps watching
+until departure or a successful booking.
+
+## Auto-book before departure
+
+`tracked_rides.auto_book_disabled_at` records the one-time cutoff notice. If an
+active track with `auto_book` on and **Auto-book permission** on has less than
+one hour left before departure
+(`AUTO_BOOK_DISABLE_BEFORE_DEPARTURE_SECONDS`), the latest successful provider
+search still finds no free seats, and `auto_book_disabled_at` is empty, the job
+turns `auto_book` off and stamps `auto_book_disabled_at`. The bot sends a notice
+that tracking is still active but auto-book was disabled by the bot, with the
+button «🤖 Включить автобронирование». Pressing it enables auto-book again for
+that track; the stored `auto_book_disabled_at` prevents the bot from disabling
+it again. Tracks with free seats, tracks without auto-book, tracks whose user
+lost **Auto-book permission**, tracks more than an hour before departure, and
+runs where the provider search failed do not trigger the cutoff.
 
 ## Notification delivery
 

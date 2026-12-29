@@ -112,7 +112,10 @@ After a cancellation, the bot updates a matching local **Auto-book order** to
 `cancelled`: cancelling the whole order does so directly, and cancelling one
 ticket does so when the ticket matches the local ticket id or number or no
 active tickets remain. Cancelling does not reactivate the **Tracked ride**; it
-stays `booked`.
+stays `booked`. The cancelled order card offers «🔄 Вернуть в отслеживание» to
+return the track to `active` before departure; the same button appears after
+cancelling an auto-book order from the success message. Reactivation rules live
+in [Tracked ride](tracking-and-reminders.md#tracked-ride).
 
 Atlasbus errors during cancellation are shown as an alert. An expired session
 marks the **Atlas account** `expired` and opens the relink screen described
