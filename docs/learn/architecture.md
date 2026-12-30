@@ -35,6 +35,7 @@ The MongoDB adapter connects to [MONGODB_URL](../reference/configuration.md#mong
 and [MONGODB_DATABASE](../reference/configuration.md#mongodb_database); it is
 the default for local development and production. The SQLite adapter stores
 data in [DATABASE_PATH](../reference/configuration.md#database_path) and remains
+<<<<<<< HEAD
 for legacy imports and SQLite tests. Both implement the same repositories; see
 the [data model](../reference/data-model.md) for the persisted entities.
 Backend-neutral **Tracked ride** and **Auto-book order** lifecycle rules —
@@ -42,6 +43,21 @@ transition guards, stamped fields, inactive history retention, and
 **Departure reminder** eligibility — live in
 `src/bus_bot/domain/lifecycle.py`; both adapters apply those rules over their
 storage primitives.
+=======
+for legacy imports and SQLite tests. Both implement the same repositories and
+own storage preparation through `Database.prepare()`: SQLite runs the migration
+runner when [AUTO_MIGRATE](../reference/configuration.md#auto_migrate) is
+enabled and returns its `MigrationReport`, while MongoDB ensures its collections
+and indexes exist. The SQLite migration code lives under
+`src/bus_bot/adapters/db/migrations/` in focused modules for schema definitions,
+per-version steps, legacy import, report, helpers, and the runner. See the
+[data model](../reference/data-model.md) for the persisted entities.
+Backend-neutral **Tracked ride** and **Auto-book order** lifecycle rules —
+transition guards, stamped fields, inactive history retention, and
+**Departure reminder** eligibility — live in
+`src/bus_bot/domain/lifecycle.py`; both adapters apply those rules over their
+storage primitives.
+>>>>>>> 7928a0e (docs: describe Database.prepare() and migrations package layout)
 
 `Database.transaction()` is implemented by both adapters. The MongoDB adapter
 binds a PyMongo session to the current task and opens a multi-document
@@ -65,8 +81,11 @@ passed to handlers as `container`.
 
 Startup does the following:
 
-1. If [AUTO_MIGRATE](../reference/configuration.md#auto_migrate) is enabled and the
-   backend is SQLite, run the migration runner.
+1. Call `Database.prepare()` so the backend adapter makes storage ready:
+   SQLite runs the migration runner when
+   [AUTO_MIGRATE](../reference/configuration.md#auto_migrate) is enabled (and
+   startup logs `database.migrated` with the returned `MigrationReport`);
+   MongoDB ensures its collections and indexes.
 2. Connect the database and initialize the `system_state` row.
 3. Start a heartbeat task that writes the current time to
    [HEARTBEAT_PATH](../reference/configuration.md#heartbeat_path) every 15 seconds.

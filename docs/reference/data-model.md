@@ -1,13 +1,20 @@
 # Data model
 
 SQLite schema version 9 is defined in
-`src/bus_bot/adapters/db/migrations.py`; MongoDB implements the same `Database`
-port in `src/bus_bot/adapters/db/mongodb.py`. Timestamps are UTC; travel dates
-are `YYYY-MM-DD` and departure times are `HH:MM`. SQLite uses foreign keys with
-`ON DELETE CASCADE` and partial unique indexes; MongoDB uses unique and partial
-unique indexes, creates collections and indexes on connect, and runs critical
-multi-record changes in transactions. The legacy import is migration 2 and
-creates a backup first.
+`src/bus_bot/adapters/db/migrations/schema.py` and applied by the focused
+migration modules under `src/bus_bot/adapters/db/migrations/`; MongoDB
+implements the same `Database` port in `src/bus_bot/adapters/db/mongodb.py`.
+Both adapters make storage ready through `Database.prepare()`: SQLite runs
+migrations when [AUTO_MIGRATE](../reference/configuration.md#auto_migrate) is
+enabled, and MongoDB ensures its collections and indexes. Timestamps are UTC;
+travel dates are `YYYY-MM-DD` and departure times are `HH:MM`. SQLite uses
+foreign keys with `ON DELETE CASCADE` and partial unique indexes; MongoDB uses
+unique and partial unique indexes, creates collections and indexes through
+`prepare()` and `connect()`, and runs critical multi-record changes in
+transactions. The legacy import is migration 2 and creates a backup first.
+User-facing defaults for limits, reminder hours, and the default timezone live
+in `src/bus_bot/domain/constants.py` and are reused by the SQLite DDL and both
+adapters.
 
 ## users
 
