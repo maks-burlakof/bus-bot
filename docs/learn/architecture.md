@@ -11,14 +11,16 @@ network access.
 | --- | --- | --- |
 | Domain | `src/bus_bot/domain/` | Entities, value objects, statuses, errors, constants, and the city list |
 | Use cases | `src/bus_bot/use_cases/` | One action or rule each; no aiogram, aiohttp, or database imports |
+| Workflows | `src/bus_bot/workflows/` | Job orchestration: notification delivery, marks, retries, system state, auto-book progress and test, failure handling |
 | Ports | `src/bus_bot/ports/` | Protocols for the database, ride provider, notifier, clock, token cipher, and Atlasbus client |
 | Adapters | `src/bus_bot/adapters/` | SQLite, MongoDB, Atlasbus HTTP, route provider HTTP, aiogram notifier, clock, Fernet cipher |
 | Drivers | `src/bus_bot/drivers/` | aiogram routers, keyboards, screens, FSM states, and the scheduler |
 | Configuration | `src/bus_bot/config/` | Pydantic settings and structlog setup |
 | Entry points | `src/bus_bot/__main__.py`, `workers/`, `tools/` | Bot process, one-shot workers, migrations, invite codes, and the log viewer |
 
-Domain and use-case modules do not import aiogram, aiosqlite, pymongo, or aiohttp.
-The transport, database, and Telegram are adapters behind ports.
+Domain, use-case, and workflow modules do not import aiogram, aiosqlite, pymongo,
+or aiohttp. The transport, database, and Telegram are adapters behind ports;
+job workflows depend on use cases, ports, and settings values.
 
 ## Ports and adapters
 
@@ -35,15 +37,6 @@ The MongoDB adapter connects to [MONGODB_URL](../reference/configuration.md#mong
 and [MONGODB_DATABASE](../reference/configuration.md#mongodb_database); it is
 the default for local development and production. The SQLite adapter stores
 data in [DATABASE_PATH](../reference/configuration.md#database_path) and remains
-<<<<<<< HEAD
-for legacy imports and SQLite tests. Both implement the same repositories; see
-the [data model](../reference/data-model.md) for the persisted entities.
-Backend-neutral **Tracked ride** and **Auto-book order** lifecycle rules —
-transition guards, stamped fields, inactive history retention, and
-**Departure reminder** eligibility — live in
-`src/bus_bot/domain/lifecycle.py`; both adapters apply those rules over their
-storage primitives.
-=======
 for legacy imports and SQLite tests. Both implement the same repositories and
 own storage preparation through `Database.prepare()`: SQLite runs the migration
 runner when [AUTO_MIGRATE](../reference/configuration.md#auto_migrate) is
@@ -57,7 +50,6 @@ transition guards, stamped fields, inactive history retention, and
 **Departure reminder** eligibility — live in
 `src/bus_bot/domain/lifecycle.py`; both adapters apply those rules over their
 storage primitives.
->>>>>>> 7928a0e (docs: describe Database.prepare() and migrations package layout)
 
 `Database.transaction()` is implemented by both adapters. The MongoDB adapter
 binds a PyMongo session to the current task and opens a multi-document
@@ -75,9 +67,12 @@ and [ATLAS_APP_VERSION](../reference/configuration.md#atlas_app_version); the
 ## Application lifecycle
 
 `Settings` loads environment variables and an optional `.env` file. `build_container`
-wires the use cases, adapters, notifier, and aiogram dispatcher into one `Container`
-in `src/bus_bot/bootstrap.py`. The container is stored in the dispatcher data and
-passed to handlers as `container`.
+wires the use cases, workflows, adapters, notifier, and aiogram dispatcher into one
+`Container` in `src/bus_bot/bootstrap.py`. The container is stored in the dispatcher
+data and passed to handlers as `container`. Job orchestration lives in
+`src/bus_bot/workflows/`; `Container` keeps thin `run_*` entry points that delegate
+to those workflow modules, which depend on use cases, ports, and settings values
+instead of Telegram types.
 
 Startup does the following:
 
@@ -136,7 +131,11 @@ in the bot process with APScheduler:
 
 All jobs allow one running instance and coalesce missed runs. The track and
 notify jobs record their execution in `system_state`. A job failure writes
-`exception_time` and sends an error message to the administrator. The job rules
-themselves are taught in [Tracking and reminders](tracking-and-reminders.md).
-The same jobs can be run once from the command line with the
-[bot-reminder](../reference/cli.md#bot-reminder) entry point.
+`exception_time` and sends an error message to the administrator. The workflows
+that perform these jobs live in `src/bus_bot/workflows/`: `TrackJobWorkflow`,
+`NotifyJobWorkflow`, `DepartureReminderJobWorkflow`, `AutoBookTestWorkflow`,
+`AutoBookFlow` for auto-book progress presentation, and `JobFailureHandler` for
+failure reporting. The job rules themselves are taught in
+[Tracking and reminders](tracking-and-reminders.md). The same jobs can be run
+once from the command line with the [bot-reminder](../reference/cli.md#bot-reminder)
+entry point.

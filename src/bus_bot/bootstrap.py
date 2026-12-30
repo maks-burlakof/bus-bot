@@ -1,6 +1,5 @@
 import asyncio
 import contextlib
-from time import perf_counter
 
 import structlog
 from aiogram import Bot, Dispatcher
@@ -16,7 +15,7 @@ from bus_bot.adapters.providers.routeby import RouteByRideProvider
 from bus_bot.adapters.security import FernetTokenCipher
 from bus_bot.adapters.telegram.notifier import AiogramNotifier
 from bus_bot.config.settings import Settings
-from bus_bot.domain.models import AutoBookOrder, Ride, SystemStateKey, TrackedRide, User
+from bus_bot.domain.models import Ride, TrackedRide, User
 from bus_bot.drivers.telegram.middleware import (
     BannedUserMiddleware,
     ContextMiddleware,
@@ -43,7 +42,6 @@ from bus_bot.use_cases.auto_book import (
     ListSavedPassengersUseCase,
     SetPassengerProfileUseCase,
     SetTrackAutoBookUseCase,
-    describe_auto_book_error,
 )
 from bus_bot.use_cases.database_view import GetDatabaseViewUseCase
 from bus_bot.use_cases.departure_reminders import (
@@ -115,6 +113,14 @@ from bus_bot.use_cases.users import (
     SetUserLimitsUseCase,
     StartUserUseCase,
     UnbanUserUseCase,
+)
+from bus_bot.workflows import (
+    AutoBookFlow,
+    AutoBookTestWorkflow,
+    DepartureReminderJobWorkflow,
+    JobFailureHandler,
+    NotifyJobWorkflow,
+    TrackJobWorkflow,
 )
 
 logger = structlog.get_logger(__name__)
@@ -259,6 +265,46 @@ class Container:
         self.database_view = GetDatabaseViewUseCase(db)
         self.read_logs = ReadLogsUseCase(settings.resolved_log_file)
 
+        self.auto_book_flow = AutoBookFlow(
+            self.auto_book_ticket,
+            notifier,
+            atlas_base_url=settings.atlas_base_url,
+            progress_interval_seconds=settings.autobook_progress_interval_seconds,
+        )
+        self.track_workflow = TrackJobWorkflow(
+            update_system_state=self.update_system_state,
+            clock=clock,
+            track_job=self.track_job,
+            notifier=notifier,
+            auto_book_flow=self.auto_book_flow,
+            schedule_track_retry=self.schedule_track_retry,
+            mark_track_found=self.mark_track_found,
+            mark_track_booked=self.mark_track_booked,
+        )
+        self.autobook_test_workflow = AutoBookTestWorkflow(
+            provider=provider,
+            notifier=notifier,
+            auto_book_flow=self.auto_book_flow,
+            mark_track_found=self.mark_track_found,
+            mark_track_booked=self.mark_track_booked,
+        )
+        self.notify_workflow = NotifyJobWorkflow(
+            notify_job=self.notify_job,
+            notifier=notifier,
+            mark_notify_notified=self.mark_notify_notified,
+        )
+        self.departure_reminder_workflow = DepartureReminderJobWorkflow(
+            departure_reminder_job=self.departure_reminder_job,
+            notifier=notifier,
+            mark_departure_reminder_sent=self.mark_departure_reminder_sent,
+            atlas_base_url=settings.atlas_base_url,
+        )
+        self.job_failures = JobFailureHandler(
+            update_system_state=self.update_system_state,
+            clock=clock,
+            notifier=notifier,
+        )
+
     async def startup(self) -> MigrationReport | None:
         report = await self.db.prepare()
         if report is not None:
@@ -285,84 +331,7 @@ class Container:
         logger.info("bot.stopped")
 
     async def run_track_job(self) -> None:
-        started = perf_counter()
-        await self.update_system_state(SystemStateKey.REMINDER_TRACK_TIME, self.clock.now())
-        try:
-            outcome = await self.track_job()
-            sent = 0
-            booked = 0
-            failed = 0
-            auto_book_disabled = 0
-            for notification in outcome.notifications:
-                auto_book = notification.track.auto_book and notification.user.auto_book_enabled
-                delivery = await self.notifier.send_seats_available(
-                    notification.user,
-                    notification.track,
-                    notification.ticket_url,
-                    auto_book=auto_book,
-                    retry=auto_book and notification.retry,
-                )
-                if auto_book:
-                    try:
-                        await self._auto_book_with_progress(
-                            notification.track,
-                            notification.user,
-                            notification.ride,
-                        )
-                    except Exception as error:
-                        logger.warning(
-                            "autobook.failed",
-                            user_id=notification.user.user_id,
-                            track_id=notification.track.id,
-                            error=type(error).__name__,
-                        )
-                        failed += 1
-                        await self.schedule_track_retry(notification.track.id)
-                        if delivery.ok:
-                            sent += 1
-                        continue
-                    await self.mark_track_booked(notification.track.id)
-                    booked += 1
-                    continue
-                if delivery.ok:
-                    await self.mark_track_found(
-                        notification.track.id,
-                        notification.free_seats,
-                        notification.price,
-                    )
-                    sent += 1
-            for disabled in outcome.auto_book_disabled:
-                delivery = await self.notifier.send_auto_book_disabled_before_departure(
-                    disabled.user,
-                    disabled.track,
-                )
-                if delivery.ok:
-                    auto_book_disabled += 1
-                else:
-                    logger.warning(
-                        "track.autobook_cutoff_notify_failed",
-                        user_id=disabled.user.user_id,
-                        track_id=disabled.track.id,
-                    )
-            duration = round(perf_counter() - started, 2)
-            logger.info(
-                "job.track_completed",
-                checked=outcome.checked,
-                expired=outcome.expired,
-                sent=sent,
-                booked=booked,
-                autobook_failed=failed,
-                autobook_disabled=auto_book_disabled,
-                duration_ms=int(duration * 1000),
-            )
-            if duration > 55:
-                logger.warning("job.track_slow", duration_ms=int(duration * 1000))
-        finally:
-            duration = round(perf_counter() - started, 2)
-            await self.update_system_state(
-                SystemStateKey.REMINDER_TRACK_EXECUTION_TIME,
-                duration,
-            )
+        await self.track_workflow()
 
     async def run_autobook_test(
         self,
@@ -370,173 +339,19 @@ class Container:
         track: TrackedRide,
         ride: Ride,
     ) -> AutoBookTestResult:
-        ticket_url = self.provider.build_ticket_url(
-            track.city_from,
-            track.city_to,
-            track.travel_date,
-        )
-        delivery = await self.notifier.send_seats_available(
-            user,
-            track,
-            ticket_url,
-            auto_book=True,
-        )
-        try:
-            order = await self._auto_book_with_progress(track, user, ride)
-        except Exception as error:
-            message = describe_auto_book_error(error)
-            logger.warning(
-                "autobook.test_failed",
-                user_id=user.user_id,
-                track_id=track.id,
-                error=type(error).__name__,
-            )
-            if delivery.ok:
-                await self.mark_track_found(track.id, ride.free_seats, ride.price)
-            return AutoBookTestResult(ok=False, error=message)
-        await self.mark_track_booked(track.id)
-        logger.info(
-            "autobook.test_booked",
-            user_id=user.user_id,
-            track_id=track.id,
-            order_id=order.atlas_order_id,
-        )
-        return AutoBookTestResult(ok=True, order=order)
-
-    async def _auto_book_with_progress(
-        self,
-        track: TrackedRide,
-        user: User,
-        ride: Ride,
-    ) -> AutoBookOrder:
-        message_id: int | None = None
-        try:
-            progress = await self.notifier.send_auto_book_progress(user, track, 0)
-        except Exception as error:
-            logger.warning(
-                "autobook.progress_failed",
-                user_id=user.user_id,
-                track_id=track.id,
-                error=type(error).__name__,
-            )
-        else:
-            if progress.ok:
-                message_id = progress.message_id
-        progress_task: asyncio.Task[None] | None = None
-        if message_id is not None:
-            progress_task = asyncio.create_task(self._auto_book_progress_loop(user, track, message_id))
-        try:
-            try:
-                order = await self.auto_book_ticket(track, user, ride)
-            except Exception as error:
-                await self._stop_progress(progress_task)
-                progress_task = None
-                await self.notifier.send_auto_book_failure(
-                    user,
-                    track,
-                    describe_auto_book_error(error),
-                    message_id=message_id,
-                )
-                raise
-            await self._stop_progress(progress_task)
-            progress_task = None
-            order_url = f"{self.settings.atlas_base_url.rstrip('/')}/order/{order.atlas_order_id}"
-            await self.notifier.send_auto_book_success(
-                user,
-                order,
-                order_url,
-                message_id=message_id,
-            )
-            return order
-        finally:
-            if progress_task is not None:
-                await self._stop_progress(progress_task)
-
-    async def _auto_book_progress_loop(
-        self,
-        user: User,
-        track: TrackedRide,
-        message_id: int,
-    ) -> None:
-        started = perf_counter()
-        interval = max(self.settings.autobook_progress_interval_seconds, 0.05)
-        while True:
-            await asyncio.sleep(interval)
-            try:
-                result = await self.notifier.update_auto_book_progress(
-                    user,
-                    message_id,
-                    track,
-                    int(perf_counter() - started),
-                )
-            except Exception as error:
-                logger.warning(
-                    "autobook.progress_failed",
-                    user_id=user.user_id,
-                    track_id=track.id,
-                    error=type(error).__name__,
-                )
-                return
-            if not result.ok:
-                return
-
-    @staticmethod
-    async def _stop_progress(task: asyncio.Task[None] | None) -> None:
-        if task is None:
-            return
-        task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await task
+        return await self.autobook_test_workflow(user, track, ride)
 
     async def run_notify_job(self) -> None:
-        started = perf_counter()
-        outcome = await self.notify_job()
-        sent = 0
-        for candidate in outcome.candidates:
-            delivery = await self.notifier.send_notify_available(
-                candidate.user,
-                candidate.subscription.travel_date,
-            )
-            if delivery.ok:
-                await self.mark_notify_notified(candidate.subscription.id)
-                sent += 1
-        logger.info(
-            "job.notify_completed",
-            candidates=len(outcome.candidates),
-            sent=sent,
-            expired=outcome.expired,
-            duration_ms=int((perf_counter() - started) * 1000),
-        )
+        await self.notify_workflow()
 
     async def run_departure_reminder_job(self) -> None:
-        started = perf_counter()
-        outcome = await self.departure_reminder_job()
-        sent = 0
-        for candidate in outcome.candidates:
-            order_url = f"{self.settings.atlas_base_url.rstrip('/')}/order/{candidate.order.atlas_order_id}"
-            delivery = await self.notifier.send_departure_reminder(
-                candidate.user,
-                candidate.order,
-                order_url,
-            )
-            if delivery.ok:
-                await self.mark_departure_reminder_sent(candidate.order.id)
-                sent += 1
-        logger.info(
-            "job.departure_reminders_completed",
-            candidates=len(outcome.candidates),
-            sent=sent,
-            duration_ms=int((perf_counter() - started) * 1000),
-        )
+        await self.departure_reminder_workflow()
 
     async def handle_job_failure(self, job: str, error: BaseException) -> None:
-        await self.update_system_state(SystemStateKey.EXCEPTION_TIME, self.clock.now())
-        logger.exception("job.failed", job=job, error=type(error).__name__)
-        await self.notifier.send_admin_message(f"#error job={job} {type(error).__name__}: {error}")
+        await self.job_failures.handle_job_failure(job, error)
 
     async def notify_admin_of_error(self, error: BaseException) -> None:
-        logger.exception("bot.error", error=type(error).__name__)
-        await self.notifier.send_admin_message(f"#error {type(error).__name__}: {error}")
+        await self.job_failures.notify_admin_of_error(error)
 
 
 async def build_container(settings: Settings) -> Container:

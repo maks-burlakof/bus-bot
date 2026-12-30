@@ -134,10 +134,21 @@ class RecordingNotifier:
     feedback: list[tuple[User, str]] = field(default_factory=list)
     access: list[tuple[User, int]] = field(default_factory=list)
     admin: list[str] = field(default_factory=list)
+    notify_result: DeliveryResult | None = None
+    seats_result: DeliveryResult | None = None
+    auto_book_disabled_result: DeliveryResult | None = None
+    auto_book_progress_result: DeliveryResult | None = None
+    auto_book_progress_update_result: DeliveryResult | None = None
+    auto_book_failure_result: DeliveryResult | None = None
+    auto_book_success_result: DeliveryResult | None = None
+    departure_result: DeliveryResult | None = None
+    admin_result: DeliveryResult | None = None
+    auto_book_progress_error: Exception | None = None
+    auto_book_progress_update_error: Exception | None = None
 
     async def send_notify_available(self, user: User, travel_date: date) -> DeliveryResult:
         self.notify.append((user, travel_date))
-        return DeliveryResult(ok=True)
+        return self.notify_result if self.notify_result is not None else DeliveryResult(ok=True)
 
     async def send_seats_available(
         self,
@@ -151,7 +162,7 @@ class RecordingNotifier:
         self.seats.append((user, track, ticket_url))
         self.seats_auto_book.append(auto_book)
         self.seats_retry.append(retry)
-        return DeliveryResult(ok=True)
+        return self.seats_result if self.seats_result is not None else DeliveryResult(ok=True)
 
     async def send_auto_book_disabled_before_departure(
         self,
@@ -159,7 +170,7 @@ class RecordingNotifier:
         track: TrackedRide,
     ) -> DeliveryResult:
         self.auto_book_disabled.append((user, track))
-        return DeliveryResult(ok=True)
+        return self.auto_book_disabled_result if self.auto_book_disabled_result is not None else DeliveryResult(ok=True)
 
     async def send_auto_book_progress(
         self,
@@ -168,6 +179,10 @@ class RecordingNotifier:
         elapsed_seconds: int = 0,
     ) -> DeliveryResult:
         self.auto_book_progress.append((user, track, elapsed_seconds))
+        if self.auto_book_progress_error is not None:
+            raise self.auto_book_progress_error
+        if self.auto_book_progress_result is not None:
+            return self.auto_book_progress_result
         return DeliveryResult(ok=True, message_id=len(self.auto_book_progress))
 
     async def update_auto_book_progress(
@@ -178,6 +193,10 @@ class RecordingNotifier:
         elapsed_seconds: int,
     ) -> DeliveryResult:
         self.auto_book_progress_updates.append((user, message_id, track, elapsed_seconds))
+        if self.auto_book_progress_update_error is not None:
+            raise self.auto_book_progress_update_error
+        if self.auto_book_progress_update_result is not None:
+            return self.auto_book_progress_update_result
         return DeliveryResult(ok=True, message_id=message_id)
 
     async def send_auto_book_failure(
@@ -190,6 +209,8 @@ class RecordingNotifier:
     ) -> DeliveryResult:
         self.auto_book_failures.append((user, track, error))
         self.auto_book_failure_message_ids.append(message_id)
+        if self.auto_book_failure_result is not None:
+            return self.auto_book_failure_result
         return DeliveryResult(ok=True, message_id=message_id)
 
     async def send_auto_book_success(
@@ -202,6 +223,8 @@ class RecordingNotifier:
     ) -> DeliveryResult:
         self.auto_book_success.append((user, order, order_url))
         self.auto_book_success_message_ids.append(message_id)
+        if self.auto_book_success_result is not None:
+            return self.auto_book_success_result
         return DeliveryResult(ok=True, message_id=message_id)
 
     async def send_departure_reminder(
@@ -211,7 +234,7 @@ class RecordingNotifier:
         order_url: str,
     ) -> DeliveryResult:
         self.departures.append((user, order, order_url))
-        return DeliveryResult(ok=True)
+        return self.departure_result if self.departure_result is not None else DeliveryResult(ok=True)
 
     async def send_announcement(self, user: User, text: str) -> DeliveryResult:
         self.announcements.append((user, text))
@@ -227,7 +250,7 @@ class RecordingNotifier:
 
     async def send_admin_message(self, text: str) -> DeliveryResult:
         self.admin.append(text)
-        return DeliveryResult(ok=True)
+        return self.admin_result if self.admin_result is not None else DeliveryResult(ok=True)
 
 
 def make_atlas_order(order_id: str = "order-1", **overrides: object) -> AtlasOrder:

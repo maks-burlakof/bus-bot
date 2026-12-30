@@ -29,8 +29,11 @@ from bus_bot.domain.models import (
     AtlasAccountStatus,
     AutoBookOrder,
     AutoBookOrderStatus,
+    Ride,
     TelegramProfile,
+    TrackedRide,
     TrackStatus,
+    User,
     UserRole,
 )
 from bus_bot.drivers.telegram.callbacks import (
@@ -89,6 +92,7 @@ from bus_bot.drivers.telegram.routers import (
 )
 from bus_bot.drivers.telegram.texts import MessageCatalog
 from bus_bot.ports.atlas import AtlasUser, SavedPassenger
+from bus_bot.workflows import AutoBookFlow, TrackJobWorkflow
 from tests.fakes import (
     FakeAtlasClient,
     FakeRideProvider,
@@ -2197,15 +2201,28 @@ async def test_autobook_progress_updates_while_booking(
     )
     await app_container.db.tracks.set_auto_book(track.id, bot_user.user.id, True, app_container.clock.now())
     recording = RecordingNotifier()
-    app_container.notifier = recording
-    app_container.settings = app_container.settings.model_copy(update={"autobook_progress_interval_seconds": 0.02})
     original = app_container.auto_book_ticket
 
-    async def slow_auto_book(*args: object, **kwargs: object) -> AutoBookOrder:
+    async def slow_auto_book(track: TrackedRide, user: User, ride: Ride) -> AutoBookOrder:
         await asyncio.sleep(0.15)
-        return await original(*args, **kwargs)
+        return await original(track, user, ride)
 
-    app_container.auto_book_ticket = slow_auto_book
+    auto_book_flow = AutoBookFlow(
+        slow_auto_book,
+        recording,
+        atlas_base_url=app_container.settings.atlas_base_url,
+        progress_interval_seconds=0.02,
+    )
+    app_container.track_workflow = TrackJobWorkflow(
+        update_system_state=app_container.update_system_state,
+        clock=app_container.clock,
+        track_job=app_container.track_job,
+        notifier=recording,
+        auto_book_flow=auto_book_flow,
+        schedule_track_retry=app_container.schedule_track_retry,
+        mark_track_found=app_container.mark_track_found,
+        mark_track_booked=app_container.mark_track_booked,
+    )
     await app_container.run_track_job()
 
     assert recording.auto_book_progress
