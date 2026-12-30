@@ -18,18 +18,20 @@ the environment and `.env`. Learn:
 ## bot-reminder
 
 - **Entry point:** `bus_bot.workers.reminder:main`
-- **Usage:** `uv run bot-reminder --action track` or
-  `uv run bot-reminder --action notify`
+- **Usage:** `uv run bot-reminder --action track`,
+  `uv run bot-reminder --action notify`, or
+  `uv run bot-reminder --action departures`
 
 Runs one reminder job once and exits.
 
-- `-a`, `--action {track,notify}` — job to run; required.
+- `-a`, `--action {track,notify,departures}` — job to run; required.
 - `-l`, `--log` — raise the configured log level to `DEBUG` for this run.
 
 It builds the full container, runs startup (including SQLite migrations when
 `AUTO_MIGRATE` is true), invokes the job, and shuts down. Learn:
-[Track job](../learn/tracking-and-reminders.md#track-job) and
-[Notify job](../learn/tracking-and-reminders.md#notify-job).
+[Track job](../learn/tracking-and-reminders.md#track-job),
+[Notify job](../learn/tracking-and-reminders.md#notify-job), and
+[Departure reminder](../learn/tracking-and-reminders.md#departure-reminder).
 
 ## bot-migrate
 

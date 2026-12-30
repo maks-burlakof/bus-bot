@@ -43,6 +43,12 @@ A **Tracked ride** that a **User** has chosen to book automatically when seats
 become available. _Avoid_: Auth-booking track, monitoring route. Home:
 [Auto-book track](../auto-book.md#auto-book-track).
 
+## Departure reminder
+
+A one-time message about a booked **Auto-book order** sent before departure at
+the **User**'s chosen lead time. _Avoid_: Trip reminder, alarm. Home:
+[Departure reminder](../learn/tracking-and-reminders.md#departure-reminder).
+
 ## Atlas order
 
 A booking for a ride in a **User**'s Atlasbus account, read live by the bot.

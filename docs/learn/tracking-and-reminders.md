@@ -1,11 +1,13 @@
 # Tracking and reminders
 
-Ride search answers a question once. Two background jobs answer it later: a
-**Notify subscription** tells a user when a date enters the booking horizon, and
-a **Tracked ride** watches one specific departure for free seats.
+Ride search answers a question once. Three background jobs answer it later: a
+**Notify subscription** tells a user when a date enters the booking horizon, a
+**Tracked ride** watches one specific departure for free seats, and a
+**Departure reminder** reminds a user about a booked trip before departure.
 
-Both jobs run from the [Scheduler](architecture.md#scheduler). This page owns
-their rules; the clock, interval, and daily run time belong to the Scheduler.
+All three jobs run from the [Scheduler](architecture.md#scheduler). This page
+owns their rules; the clock, interval, and daily run time belong to the
+Scheduler.
 
 ## Notify subscription
 
@@ -135,6 +137,30 @@ that track; the stored `auto_book_disabled_at` prevents the bot from disabling
 it again. Tracks with free seats, tracks without auto-book, tracks whose user
 lost **Auto-book permission**, tracks more than an hour before departure, and
 runs where the provider search failed do not trigger the cutoff.
+
+## Departure reminder
+
+A **Departure reminder** is a one-time message about a booked **Auto-book order**
+sent before departure. The user chooses how many hours before departure the bot
+should send it; the default is 3 hours. The available choices are 1, 3, 6, 12,
+and 24 hours. The value is stored in `users.reminder_hours` and is changed in
+«⚙️ Ещё» → «⚙️ Настройки» → «⏰ Напоминание перед выездом»; see
+[User settings](users-and-access.md#user-settings).
+
+The **Departure reminder job** runs every 60 seconds from the Scheduler. It
+selects **Auto-book orders** with status `booked`, no `reminder_sent_at`, and a
+departure in the future whose reminder time (`departure - reminder_hours`) has
+arrived. It sends a message with the route, departure date and time, pickup and
+discharge stops, passenger, and cash payment line, then stores `reminder_sent_at`
+when Telegram accepts the message. A failed delivery is retried on the next run
+while the departure is still ahead. Cancelled orders, departed orders, inactive
+users, and orders whose reminder was already sent are skipped.
+
+The message does not show ticket numbers, order ids, or other system
+identifiers. Departure times use the application
+[TIMEZONE](../reference/configuration.md#timezone), which defaults to
+`Europe/Minsk`. The job can be run once from the command line with
+[bot-reminder](../reference/cli.md#bot-reminder).
 
 ## Notification delivery
 

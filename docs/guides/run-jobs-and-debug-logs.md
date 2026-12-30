@@ -10,6 +10,7 @@ logs.
    ```bash
    uv run bot-reminder --action track
    uv run bot-reminder --action notify
+   uv run bot-reminder --action departures
    ```
 
    Add `--log` to raise the configured level to `DEBUG` for that run. The
@@ -40,10 +41,14 @@ logs.
 3. Read the events that match the job. Track runs log `job.track_completed`,
    `job.track_slow`, `job.track_failed`, and `provider.request` /
    `provider.response` events. Notify runs log `job.notify_completed` and
-   `job.notify_failed`. A failed run also records `exception_time` and sends an
-   error to the administrator. See [Logging](../learn/logging.md) and the event
-   list described in [Track job](../learn/tracking-and-reminders.md#track-job)
-   and [Notify job](../learn/tracking-and-reminders.md#notify-job).
+   `job.notify_failed`. Departure reminder runs log
+   `job.departure_reminders_completed` and
+   `job.departure_reminders_failed`. A failed run also records `exception_time`
+   and sends an error to the administrator. See [Logging](../learn/logging.md)
+   and the event list described in
+   [Track job](../learn/tracking-and-reminders.md#track-job),
+   [Notify job](../learn/tracking-and-reminders.md#notify-job), and
+   [Departure reminder](../learn/tracking-and-reminders.md#departure-reminder).
 
 4. For Atlasbus failures, follow the troubleshooting section in
    [Auto-book](../auto-book.md#troubleshooting). For a slow job inspect
@@ -51,8 +56,9 @@ logs.
 
 ## Check
 
-The one-shot command exits cleanly, and `job.track_completed` or
-`job.notify_completed` appears in the viewer with checked/sent/expired counts.
+The one-shot command exits cleanly, and `job.track_completed`,
+`job.notify_completed`, or `job.departure_reminders_completed` appears in the
+viewer with the expected checked/sent/expired or candidate counts.
 For a permanent schedule change edit
 [TRACK_INTERVAL_SECONDS](../reference/configuration.md#track_interval_seconds),
 [NOTIFY_HOUR](../reference/configuration.md#notify_hour), or

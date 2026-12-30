@@ -8,6 +8,7 @@ the site by hand is slow and easy to forget. A user wants to:
 - be told when a travel date appears in the schedule;
 - watch one specific departure and be told when free seats appear;
 - optionally book a cash seat automatically when seats appear;
+- receive a departure reminder about a booked trip at a chosen lead time;
 - view Atlasbus orders and tickets and cancel an eligible cash booking.
 
 The bot is a private Telegram application. It serves registered users, keeps an
@@ -23,7 +24,7 @@ The pages below teach the concepts in the order they build on each other.
 3. [Ride search](ride-search.md) — rides, the ride provider, cities, natural
    language queries, history, and favourites.
 4. [Tracking and reminders](tracking-and-reminders.md) — notify subscriptions,
-   tracked rides, the track job, and notification delivery.
+   tracked rides, departure reminders, the job rules, and notification delivery.
 5. [Auto-book](../auto-book.md) — linking an Atlasbus account and booking a seat
    automatically when seats appear.
 6. [My tickets](my-tickets.md) — live Atlasbus orders and tickets, order

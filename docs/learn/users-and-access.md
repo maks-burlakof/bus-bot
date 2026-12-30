@@ -8,16 +8,41 @@ screen, and a banned user is ignored completely.
 
 A **User** is a Telegram account known to the bot, stored in the
 [users](../reference/data-model.md#users) table. The record holds the Telegram
-profile, `is_active`, `role`, `timezone`, three limits, and timestamps. A user is
-active after registering with an invite code or after being approved by an
-administrator. The administrator is always active and keeps the role `admin`;
-the admin chat id comes from [ADMIN_CHAT_ID](../reference/configuration.md#admin_chat_id)
-and the default timezone from [TIMEZONE](../reference/configuration.md#timezone).
+profile, `is_active`, `role`, `timezone`, three limits, `reminder_hours`, and
+timestamps. A user is active after registering with an invite code or after
+being approved by an administrator. The administrator is always active and
+keeps the role `admin`; the admin chat id comes from
+[ADMIN_CHAT_ID](../reference/configuration.md#admin_chat_id) and the default
+timezone from [TIMEZONE](../reference/configuration.md#timezone).
 
 The first update from a Telegram account creates a `users` row with
 `is_active = 0` and role `user` unless the account is the administrator. Active
 users are allowed through `AllowedUserFilter`; inactive users see the access
 screen.
+
+## Main menu
+
+The main menu shows two counters: «🚌 Маршруток:» for active
+[Tracked rides](tracking-and-reminders.md#tracked-ride) and «🔔 Напоминаний:»
+for active [Notify subscriptions](tracking-and-reminders.md#notify-subscription).
+It does not show a favourites counter.
+
+When the user has [Auto-book permission](../auto-book.md#auto-book-permission)
+and an active [Atlas account](../auto-book.md#atlas-account), the bot tries to
+count the user's upcoming [Atlas tickets](my-tickets.md#atlas-ticket) through the
+Atlasbus API and adds «🎫 Билетов Atlasbus: N». The lookup has a short timeout
+(1.5 seconds); when the API fails or times out, or the account is missing or
+expired, the ticket line is omitted and the menu stays usable.
+
+## User settings
+
+The «⚙️ Ещё» → «⚙️ Настройки» screen holds personal user settings.
+
+- **⏰ Напоминание перед выездом** chooses how many hours before departure the
+  bot sends a [Departure reminder](tracking-and-reminders.md#departure-reminder).
+  The choices are 1, 3, 6, 12, and 24 hours; the default is 3 hours. The value is
+  stored in `users.reminder_hours` and applies to all booked **Auto-book orders**
+  of the user. The selected option is marked with a check mark.
 
 ## Admin
 

@@ -132,6 +132,7 @@
 /learn/ride-search/#search-rules
 /learn/tracking-and-reminders/
 /learn/tracking-and-reminders/#auto-book-before-departure
+/learn/tracking-and-reminders/#departure-reminder
 /learn/tracking-and-reminders/#notification-delivery
 /learn/tracking-and-reminders/#notify-job
 /learn/tracking-and-reminders/#notify-subscription
@@ -146,9 +147,11 @@
 /learn/users-and-access/#admin
 /learn/users-and-access/#banned-user
 /learn/users-and-access/#invite-code
+/learn/users-and-access/#main-menu
 /learn/users-and-access/#registration
 /learn/users-and-access/#user
 /learn/users-and-access/#user-limits
+/learn/users-and-access/#user-settings
 /learn/users-and-access/#users-and-access
 /quickstart/local-development/
 /quickstart/local-development/#prerequisites
@@ -222,6 +225,7 @@
 /reference/glossary/#auto-book-permission
 /reference/glossary/#auto-book-track
 /reference/glossary/#banned-user
+/reference/glossary/#departure-reminder
 /reference/glossary/#favorite-route
 /reference/glossary/#feedback-message
 /reference/glossary/#glossary
