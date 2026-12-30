@@ -92,7 +92,7 @@ from bus_bot.drivers.telegram.routers import (
 )
 from bus_bot.drivers.telegram.texts import MessageCatalog
 from bus_bot.ports.atlas import AtlasUser, SavedPassenger
-from bus_bot.workflows import AutoBookFlow, TrackJobWorkflow
+from bus_bot.workflows import AutoBookWorkflow, TrackJobWorkflow
 from tests.fakes import (
     FakeAtlasClient,
     FakeRideProvider,
@@ -2207,7 +2207,7 @@ async def test_autobook_progress_updates_while_booking(
         await asyncio.sleep(0.15)
         return await original(track, user, ride)
 
-    auto_book_flow = AutoBookFlow(
+    auto_book_workflow = AutoBookWorkflow(
         slow_auto_book,
         recording,
         atlas_base_url=app_container.settings.atlas_base_url,
@@ -2218,7 +2218,7 @@ async def test_autobook_progress_updates_while_booking(
         clock=app_container.clock,
         track_job=app_container.track_job,
         notifier=recording,
-        auto_book_flow=auto_book_flow,
+        auto_book_workflow=auto_book_workflow,
         schedule_track_retry=app_container.schedule_track_retry,
         mark_track_found=app_container.mark_track_found,
         mark_track_booked=app_container.mark_track_booked,

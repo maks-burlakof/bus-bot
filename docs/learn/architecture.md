@@ -134,8 +134,8 @@ notify jobs record their execution in `system_state`. A job failure writes
 `exception_time` and sends an error message to the administrator. The workflows
 that perform these jobs live in `src/bus_bot/workflows/`: `TrackJobWorkflow`,
 `NotifyJobWorkflow`, `DepartureReminderJobWorkflow`, `AutoBookTestWorkflow`,
-`AutoBookFlow` for auto-book progress presentation, and `JobFailureHandler` for
-failure reporting. The job rules themselves are taught in
+`AutoBookWorkflow` for auto-book progress presentation, and `JobFailureHandler`
+for failure reporting. The job rules themselves are taught in
 [Tracking and reminders](tracking-and-reminders.md). The same jobs can be run
 once from the command line with the [bot-reminder](../reference/cli.md#bot-reminder)
 entry point.

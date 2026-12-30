@@ -4,6 +4,7 @@ from time import perf_counter
 
 import structlog
 
+from bus_bot.domain.links import atlas_order_url
 from bus_bot.ports.notifier import Notifier
 from bus_bot.use_cases.departure_reminders import (
     DepartureReminderJobUseCase,
@@ -32,7 +33,7 @@ class DepartureReminderJobWorkflow:
         outcome = await self._departure_reminder_job()
         sent = 0
         for candidate in outcome.candidates:
-            order_url = f"{self._atlas_base_url.rstrip('/')}/order/{candidate.order.atlas_order_id}"
+            order_url = atlas_order_url(self._atlas_base_url, candidate.order.atlas_order_id)
             delivery = await self._notifier.send_departure_reminder(
                 candidate.user,
                 candidate.order,

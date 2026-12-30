@@ -10,6 +10,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from bus_bot.domain.errors import AtlasAuthError, AtlasError, AutoBookError, InvalidInputError
+from bus_bot.domain.links import atlas_order_url
 from bus_bot.domain.models import (
     AtlasAccount,
     AtlasAccountStatus,
@@ -845,7 +846,7 @@ async def passenger_name_handler(message: Message, state: FSMContext, container:
 
 
 def _auto_book_order_url(container: Container, order: AutoBookOrder) -> str:
-    return f"{container.settings.atlas_base_url.rstrip('/')}/order/{order.atlas_order_id}"
+    return atlas_order_url(container.settings.atlas_base_url, order.atlas_order_id)
 
 
 async def _show_auto_book_success(

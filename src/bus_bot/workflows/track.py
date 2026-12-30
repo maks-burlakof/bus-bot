@@ -14,7 +14,7 @@ from bus_bot.use_cases.tracking import (
     ScheduleTrackRetryUseCase,
     TrackRidesJobUseCase,
 )
-from bus_bot.workflows.autobook import AutoBookFlow
+from bus_bot.workflows.autobook import AutoBookWorkflow
 
 logger = structlog.get_logger(__name__)
 
@@ -27,7 +27,7 @@ class TrackJobWorkflow:
         clock: Clock,
         track_job: TrackRidesJobUseCase,
         notifier: Notifier,
-        auto_book_flow: AutoBookFlow,
+        auto_book_workflow: AutoBookWorkflow,
         schedule_track_retry: ScheduleTrackRetryUseCase,
         mark_track_found: MarkTrackFoundUseCase,
         mark_track_booked: MarkTrackBookedUseCase,
@@ -36,7 +36,7 @@ class TrackJobWorkflow:
         self._clock = clock
         self._track_job = track_job
         self._notifier = notifier
-        self._auto_book_flow = auto_book_flow
+        self._auto_book_workflow = auto_book_workflow
         self._schedule_track_retry = schedule_track_retry
         self._mark_track_found = mark_track_found
         self._mark_track_booked = mark_track_booked
@@ -61,7 +61,7 @@ class TrackJobWorkflow:
                 )
                 if auto_book:
                     try:
-                        await self._auto_book_flow(
+                        await self._auto_book_workflow(
                             notification.track,
                             notification.user,
                             notification.ride,
