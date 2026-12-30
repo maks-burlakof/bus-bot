@@ -97,19 +97,22 @@ manual redeployment. The operator steps and failure scenarios are in
 
 ## Scheduler
 
-`ReminderScheduler` in `src/bus_bot/drivers/scheduler/runner.py` runs two jobs in
-the bot process with APScheduler:
+`ReminderScheduler` in `src/bus_bot/drivers/scheduler/runner.py` runs three jobs
+in the bot process with APScheduler:
 
-- an interval job that starts five seconds after startup and repeats every
+- an interval track job that starts five seconds after startup and repeats every
   [TRACK_INTERVAL_SECONDS](../reference/configuration.md#track_interval_seconds)
   seconds;
-- a cron job that runs daily at [NOTIFY_HOUR](../reference/configuration.md#notify_hour)
-  and [NOTIFY_MINUTE](../reference/configuration.md#notify_minute) in
+- an interval departure reminder job that starts ten seconds after startup and
+  repeats every 60 seconds (`DEPARTURE_REMINDER_INTERVAL_SECONDS`);
+- a cron notify job that runs daily at
+  [NOTIFY_HOUR](../reference/configuration.md#notify_hour) and
+  [NOTIFY_MINUTE](../reference/configuration.md#notify_minute) in
   [TIMEZONE](../reference/configuration.md#timezone).
 
-Both jobs allow one running instance, coalesce missed runs, and record their
-execution in `system_state`. A job failure writes `exception_time` and sends an
-error message to the administrator. The job rules themselves are taught in
-[Tracking and reminders](tracking-and-reminders.md). The same jobs can be run
-once from the command line with the
+All jobs allow one running instance and coalesce missed runs. The track and
+notify jobs record their execution in `system_state`. A job failure writes
+`exception_time` and sends an error message to the administrator. The job rules
+themselves are taught in [Tracking and reminders](tracking-and-reminders.md).
+The same jobs can be run once from the command line with the
 [bot-reminder](../reference/cli.md#bot-reminder) entry point.

@@ -50,7 +50,7 @@ local order cache.
 - «Предстоящие» requests upcoming orders oldest first. «История» requests all
   orders newest first and drops upcoming orders.
 - Each page shows up to five orders. An order item shows the route, departure
-  date and time, status, price with currency, and ticket numbers when present.
+  date and time, status, and price with currency.
 - «Показать ещё» opens the next page when the API returned more orders.
   Switching tabs starts from the first page; «Обновить» reloads the current tab
   and page.
@@ -64,9 +64,11 @@ local order cache.
 
 An order card shows the order status, route, route name, departure date and
 time, pickup and discharge stops, price with currency and payment method,
-carrier, bus details, the ticket list, and the order id. Each ticket line shows
-the passenger name, seat, ticket type, ticket number, its own status when it
-differs from the order status, and its price.
+carrier, bus details, driver phone when Atlasbus returns it, and the ticket
+list. Each ticket line shows the passenger name, seat, ticket type, its own
+status when it differs from the order status, and its price. Ticket numbers and
+order ids stay in the API model for actions and are not shown in user-facing
+messages.
 
 The card buttons are:
 
@@ -101,9 +103,8 @@ cancelled on Atlasbus.
   re-fetches it; the card then shows «✅ Бронь отменена.».
 - **Several active tickets.** There is no whole-order button. Each active ticket
   with an available refund quote gets «❌ Отменить билет N». Confirmation shows
-  the route, departure, ticket passenger and number, and refund; confirming
-  cancels that ticket and re-fetches the order. The card then shows
-  «✅ Билет отменён.».
+  the route, departure, ticket passenger, and refund; confirming cancels that
+  ticket and re-fetches the order. The card then shows «✅ Билет отменён.».
 - «← Назад» on a confirmation screen returns to the order card without changing
   anything. If the order or ticket stops being cancellable before confirmation,
   the bot shows an alert instead of cancelling.

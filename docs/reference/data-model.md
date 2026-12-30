@@ -1,6 +1,6 @@
 # Data model
 
-SQLite schema version 8 is defined in
+SQLite schema version 9 is defined in
 `src/bus_bot/adapters/db/migrations.py`; MongoDB implements the same `Database`
 port in `src/bus_bot/adapters/db/mongodb.py`. Timestamps are UTC; travel dates
 are `YYYY-MM-DD` and departure times are `HH:MM`. SQLite uses foreign keys with
@@ -13,8 +13,10 @@ creates a backup first.
 
 One row per known Telegram user, keyed by `user_id`, with `chat_id`, profile
 fields, `is_active`, `role`, `auto_book_enabled`, the three limit columns
-(`auto_book_track_limit`, `notify_limit`, `track_limit`), `timezone`, and
-timestamps. Learn: [User](../learn/users-and-access.md#user).
+(`auto_book_track_limit`, `notify_limit`, `track_limit`), `reminder_hours`
+(default 3, allowed 1–24), `timezone`, and timestamps. Learn:
+[User](../learn/users-and-access.md#user) and
+[User settings](../learn/users-and-access.md#user-settings).
 
 ## notify_subscriptions
 
@@ -104,5 +106,8 @@ with timestamps. Learn:
 Booked orders: `user_id`, nullable `track_id`, unique `atlas_order_id`,
 `ride_id`, `status` (`booked`, `cancelled`, `failed`), route and travel fields,
 `passenger_name`, pickup and discharge stop names, `price`, `ticket_number`,
-`error`, and timestamps. Learn:
-[Auto-book order](../auto-book.md#auto-book-order).
+`error`, timestamps, and `reminder_sent_at` (nullable; set when the departure
+reminder is delivered). A partial index on `(status, reminder_sent_at,
+travel_date)` finds pending reminders. Learn:
+[Auto-book order](../auto-book.md#auto-book-order) and
+[Departure reminder](../learn/tracking-and-reminders.md#departure-reminder).

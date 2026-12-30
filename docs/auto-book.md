@@ -55,9 +55,9 @@ of leaving it at `found`.
 
 An **Auto-book order** is a local record of a cash [Atlas order](learn/my-tickets.md#atlas-order)
 created automatically for an **Auto-book track**. The local row stores the
-Atlasbus order id, ride, passenger, stops, price, ticket number, and status.
-Other Atlasbus orders and tickets are not stored locally; see
-[My tickets](learn/my-tickets.md).
+Atlasbus order id, ride, passenger, stops, price, ticket number, status, and
+departure reminder timestamp. Other Atlasbus orders and tickets are not stored
+locally; see [My tickets](learn/my-tickets.md).
 
 ## User flow
 
@@ -68,10 +68,11 @@ Other Atlasbus orders and tickets are not stored locally; see
 3. Every new **Tracked ride** starts as an ordinary tracked ride with `auto_book` off, even when the user has **Auto-book permission**; tracking works without linking an **Atlas account**. The user opts in to an **Auto-book track** with the 🤖 button in «Мои маршрутки». Enabling checks the **Auto-book limit**, active **Atlas account**, and **Passenger profile**. If the account or profile is missing, the bot shows a short description of auto-book together with the setup guide; «❌ Отмена» returns to «Мои маршрутки». After setup completes, the bot resumes enabling the track.
 4. The track job runs every [TRACK_INTERVAL_SECONDS](reference/configuration.md#track_interval_seconds) (default 60 seconds). For each active **Auto-book track** it searches Atlasbus. When the departure appears with free seats, the bot sends the usual seats-available notification, with an added line that auto-book is enabled and the bot is trying to book a ticket.
 5. `AutoBookTicketUseCase` books the **Auto-book order** (see [Booking flow](#booking-flow)). A progress message is sent immediately and edited in place every [AUTOBOOK_PROGRESS_INTERVAL_SECONDS](reference/configuration.md#autobook_progress_interval_seconds) (default 15 seconds) with the elapsed time. After two minutes it adds a note that Atlasbus is taking longer than usual.
-6. On success the progress message is replaced with the ticket details: route, date and time, pickup and discharge stops, passenger, price, ticket number, order number, and buttons «🚌 Открыть заказ», «❌ Отменить бронь», and «🔄 Вернуть в отслеживание». The **Tracked ride** becomes `booked`.
+6. On success the progress message is replaced with the booking details: route, date and time, pickup and discharge stops, passenger, price, and buttons «🚌 Открыть заказ», «❌ Отменить бронь», and «🔄 Вернуть в отслеживание». Ticket numbers and order ids are system identifiers and are not shown in user-facing messages. The **Tracked ride** becomes `booked`.
 7. On failure the progress message is replaced with the error description. The **Tracked ride** stays `active` (or returns to `active`), and the bot schedules an auto-book retry with a five-minute pause (`AUTO_BOOK_RETRY_PAUSE_SECONDS`). During the pause the track job skips the track. When seats appear again, the notification says «Место снова появилось — пробую забронировать билет» and auto-book is attempted again; this repeats until departure or a successful booking. This applies to any auto-book failure, including `409` «Место уже заняли». The full retry and cutoff rules live in [Tracking and reminders](learn/tracking-and-reminders.md#track-job).
-8. If the bot booked a ticket, the user can press «❌ Отменить бронь». The bot checks the live order and cancels the **Auto-book order** on Atlasbus; see [Cancelling an auto-book order](#cancelling-an-auto-book-order). The **Tracked ride** stays `booked`; the cancelled order message and [My tickets](learn/my-tickets.md) order card offer «🔄 Вернуть в отслеживание» to resume tracking before departure.
+8. If the bot booked a ticket, the user can press «❌ Отменить бронь». The bot asks for confirmation first: the success message changes to «Отменить бронь?» with «✅ Да, отменить» and «❌ Нет, оставить»; only the confirming press checks the live order and cancels the **Auto-book order** on Atlasbus; see [Cancelling an auto-book order](#cancelling-an-auto-book-order). The **Tracked ride** stays `booked`; the cancelled order message and [My tickets](learn/my-tickets.md) order card offer «🔄 Вернуть в отслеживание» to resume tracking before departure.
 9. One hour before departure, an active **Auto-book track** that still has no free seats loses its `auto_book` flag once with a notice and a «🤖 Включить автобронирование» button; see [Auto-book before departure](learn/tracking-and-reminders.md#auto-book-before-departure).
+10. After booking, the bot sends a [Departure reminder](learn/tracking-and-reminders.md#departure-reminder) at the user's chosen lead time (default 3 hours); the user changes it in «⚙️ Ещё» → «⚙️ Настройки» → «⏰ Напоминание перед выездом».
 
 When **Auto-book permission** is on, the main menu also shows «🎫 Мои билеты». It lists live **Atlas orders** and **Atlas tickets** and offers cancellation of eligible cash orders; the rules live on [My tickets](learn/my-tickets.md).
 
@@ -198,7 +199,10 @@ The implementation is `AutoBookTicketUseCase` in `src/bus_bot/use_cases/auto_boo
 
 Cancellation (`CancelAutoBookOrderUseCase`, also used by the success-message
 button) works only for an **Auto-book order** whose local status is `booked` and
-only while **Auto-book permission** is on. It reads the live order and requires
+only while **Auto-book permission** is on. Pressing «❌ Отменить бронь» on the
+success message asks for confirmation with «✅ Да, отменить» and «❌ Нет,
+оставить»; only the confirming press calls the use case, which prevents
+accidental cancellation. It reads the live order and requires
 `is_order_cancellable`: cash payment, upcoming status, at least one active
 ticket, and all active tickets unpaid (`paid <= 0`). Otherwise it raises
 «Отмена этого заказа доступна на сайте», shown as an alert. On success it calls
@@ -231,10 +235,10 @@ The bot does not read the user's saved stops from the website's localStorage. It
 
 MongoDB (the default backend) implements the model in `src/bus_bot/adapters/db/mongodb.py` with collections, indexes, and transactions; SQLite migrations in `src/bus_bot/adapters/db/migrations.py` create the same model for legacy imports and tests.
 
-- `users`: `auto_book_enabled` (default off) and `auto_book_track_limit` (default 10).
+- `users`: `auto_book_enabled` (default off), `auto_book_track_limit` (default 10), and `reminder_hours` (default 3; allowed choices 1, 3, 6, 12, 24).
 - `atlas_accounts`: one row per user: `user_id`, `phone`, `atlas_user_id`, encrypted `refresh_token`, `status` (`active` / `expired`), timestamps, `verified_at`.
 - `passenger_profiles`: one row per user: `user_id`, `first_name`, `last_name`, timestamps.
-- `auto_book_orders`: one row per booked order: `id`, `user_id`, `track_id` (nullable), unique `atlas_order_id`, `ride_id`, `status` (`booked` / `cancelled` / `failed`), `city_from`, `city_to`, `travel_date`, `departure_time`, `passenger_name`, `pickup_stop`, `discharge_stop`, `price`, `ticket_number`, `error`, timestamps.
+- `auto_book_orders`: one row per booked order: `id`, `user_id`, `track_id` (nullable), unique `atlas_order_id`, `ride_id`, `status` (`booked` / `cancelled` / `failed`), `city_from`, `city_to`, `travel_date`, `departure_time`, `passenger_name`, `pickup_stop`, `discharge_stop`, `price`, `ticket_number`, `error`, timestamps, and `reminder_sent_at` (nullable; set when the departure reminder is delivered).
 - `tracked_rides.auto_book`: the **Auto-book track** flag; `retry_at` stores the next allowed check after a failed auto-book attempt, and `auto_book_disabled_at` stores the one-time before-departure cutoff. A partial unique index prevents duplicate active tracks with the same user, date, cities, and departure time.
 
 Notes:
@@ -282,6 +286,8 @@ Settings live in `src/bus_bot/config/settings.py`. Auto-book uses [ATLAS_BASE_UR
 16. **Orders and tickets are live.** [My tickets](learn/my-tickets.md) reads `GET /api/v2/orders` and `GET /api/v2/orders/{id}` on every open and refresh; there is no local order cache. Only **Auto-book orders** live in the database. Do not add eager caching or require a local row to display or cancel an order.
 17. **Cancellation eligibility is checked live.** `is_order_cancellable` requires cash payment, an upcoming order status, at least one active ticket, and every active ticket `paid <= 0`. The screen additionally offers a button only when `calc-refund` returns `available: true` with non-empty amounts. One active ticket cancels through `POST /api/orders/{id}/cancel`; several tickets require per-ticket `POST /api/tickets/{id}/cancel`. Paid or non-cash orders are cancelled on Atlasbus; re-check eligibility right before cancelling because the order can change while the confirmation screen is open.
 18. **Permission off does not clear auto-book.** Do not disable `tracked_rides.auto_book` or delete the **Atlas account** or **Passenger profile** when an administrator turns **Auto-book permission** off. The screens and use cases are blocked, track notifications continue without booking, and granting permission again restores the **Auto-book tracks** within the current limit.
+19. **Departure reminders apply to booked Auto-book orders.** The departure reminder job reads `auto_book_orders` with status `booked` and a future departure; manual Atlas orders from «Мои билеты» are live data and are not cached, so they do not receive reminders. Mark `reminder_sent_at` only after successful Telegram delivery.
+20. **User-facing messages hide system identifiers.** Ticket numbers and order ids are kept in the API and database models for actions but are never shown in Telegram messages; the order card shows the driver phone returned by Atlasbus instead. Cancellation always asks for confirmation before calling Atlasbus.
 
 ## Troubleshooting
 
@@ -295,6 +301,7 @@ Settings live in `src/bus_bot/config/settings.py`. Auto-book uses [ATLAS_BASE_UR
 - **«Место уже заняли»** — Atlasbus returned 409; the order is cancelled by cleanup and the user sees the error. The track stays `active` and retries after the pause; no new track is needed.
 - **Admin test shows «не нашел рейсов»** — the 30-day search window found no ride with free seats after skipping dates with existing tracks; check Atlasbus search for Витебск → Минск and the admin's existing **Tracked rides**.
 - **Admin test books a ticket unexpectedly** — the test runs the real user flow and books cash tickets; cancel from the success message button or in Atlasbus.
+- **No departure reminder for a booked trip** — reminders exist only for local **Auto-book orders** with status `booked`; check `reminder_sent_at`, the user's `reminder_hours`, and that the departure is still in the future. Manual Atlas orders are not reminded.
 
 ## Code map
 
@@ -304,16 +311,19 @@ Settings live in `src/bus_bot/config/settings.py`. Auto-book uses [ATLAS_BASE_UR
 | `src/bus_bot/adapters/atlas/client.py` | HTTP client: auth, Firebase, ride info, stop selection, orders, order listing and ride details, tickets, refund quotes, verify, confirm, cancellations; web headers and error mapping |
 | `src/bus_bot/use_cases/atlas_auth.py` | Link account, request/verify code use cases, refresh id token, expire account |
 | `src/bus_bot/use_cases/auto_book.py` | `AutoBookTicketUseCase`, `SetTrackAutoBookUseCase`, `CancelAutoBookOrderUseCase` (live eligibility check), saved passengers, passenger profile, error descriptions |
-| `src/bus_bot/use_cases/orders.py` | [My tickets](learn/my-tickets.md) use cases: list/get orders, order ride details, refund quote, cancel order or ticket, `is_order_cancellable`, local **Auto-book order** synchronisation |
+| `src/bus_bot/use_cases/orders.py` | [My tickets](learn/my-tickets.md) use cases: list/get orders, count upcoming tickets for the main menu, order ride details, refund quote, cancel order or ticket, `is_order_cancellable`, local **Auto-book order** synchronisation |
 | `src/bus_bot/use_cases/tracking.py` | `TrackRidesJobUseCase`, `ReactivateTrackedRideUseCase`, `ScheduleTrackRetryUseCase`, before-departure auto-book cutoff, and `TestTrackUseCase` (admin test ride search) |
-| `src/bus_bot/use_cases/users.py` | `SetAutoBookSettingsUseCase` (permission and limit; preserves auto-book tracks when permission is off, disables excess tracks when the limit is lowered while on) |
-| `src/bus_bot/bootstrap.py` | Container wiring, `run_track_job`, `run_autobook_test`, progress loop, permission check before booking |
-| `src/bus_bot/drivers/telegram/routers/tickets.py`, `src/bus_bot/drivers/telegram/routers/menu.py` | «Мои билеты» router and screens (list, order card, ride details, refund confirmation); main menu visibility of «🎫 Мои билеты» and «🤖 Автобронирование» |
-| `src/bus_bot/drivers/telegram/routers/autobook.py` | User UI: account linking (returning to tickets when started there), passenger choice, track toggle, success-message order cancellation |
+| `src/bus_bot/use_cases/departure_reminders.py` | `DepartureReminderJobUseCase` (selects booked orders due for a reminder by user setting) and `MarkDepartureReminderSentUseCase` |
+| `src/bus_bot/use_cases/users.py` | `SetAutoBookSettingsUseCase` (permission and limit; preserves auto-book tracks when permission is off, disables excess tracks when the limit is lowered while on) and `SetReminderHoursUseCase` |
+| `src/bus_bot/use_cases/auto_book.py` | `GetAutoBookOrderByIdUseCase` for confirmation screens and order lookups |
+| `src/bus_bot/bootstrap.py` | Container wiring, `run_track_job`, `run_departure_reminder_job`, `run_autobook_test`, progress loop, permission check before booking |
+| `src/bus_bot/drivers/telegram/routers/tickets.py`, `src/bus_bot/drivers/telegram/routers/menu.py` | «Мои билеты» router and screens (list, order card, ride details, refund confirmation); main menu statistics and optional Atlasbus ticket count with timeout |
+| `src/bus_bot/drivers/telegram/routers/settings.py`, `src/bus_bot/drivers/telegram/helpers.py` | «⚙️ Ещё» → «⚙️ Настройки» screens and main menu view |
+| `src/bus_bot/drivers/telegram/routers/autobook.py` | User UI: account linking (returning to tickets when started there), passenger choice, track toggle, success-message order cancellation with confirmation |
 | `src/bus_bot/drivers/telegram/routers/track.py` | Track list/toggle, hiding the auto-book button without permission, admin test execution |
 | `src/bus_bot/drivers/telegram/routers/admin.py` | Admin test settings and admin actions |
-| `src/bus_bot/adapters/telegram/notifier.py`, `src/bus_bot/drivers/telegram/formatters.py`, `src/bus_bot/drivers/telegram/keyboards.py` | Notifications, progress/success/failure texts, ticket list/card/ride/refund/error screens, cancel/open-order buttons |
-| `src/bus_bot/ports/database.py`, `src/bus_bot/adapters/db/migrations.py`, `src/bus_bot/adapters/db/sqlite.py`, `src/bus_bot/adapters/db/mongodb.py` | Persistence of accounts, passenger profiles, and **Auto-book orders**, including `get_by_atlas_order_id` |
+| `src/bus_bot/adapters/telegram/notifier.py`, `src/bus_bot/drivers/telegram/formatters.py`, `src/bus_bot/drivers/telegram/keyboards.py` | Notifications, departure reminder messages, progress/success/failure texts, ticket list/card/ride/refund/error screens, cancel confirmation and open-order buttons |
+| `src/bus_bot/ports/database.py`, `src/bus_bot/adapters/db/migrations.py`, `src/bus_bot/adapters/db/sqlite.py`, `src/bus_bot/adapters/db/mongodb.py` | Persistence of accounts, passenger profiles, **Auto-book orders**, reminder settings, and reminder delivery state, including `get_by_atlas_order_id` |
 | `src/bus_bot/config/settings.py` | Configuration values listed above |
 
 ## Tests
@@ -323,9 +333,11 @@ Relevant automated tests:
 - `tests/unit/test_atlas_client.py` — payloads, headers, auth errors, stop selection, verify/confirm/cancel calls, order listing, order ride details, refund quotes, and ticket cancellation.
 - `tests/integration/test_orders.py` — `is_order_cancellable` rules, order paging and history filtering, permission checks, order/ride/refund calls, order and ticket cancellation, local **Auto-book order** synchronisation, and expired sessions.
 - `tests/integration/test_autobook.py` — auto-book success, order-ready polling, failures and cleanup, passenger matching, toggle checks, cancellation, account expiry.
-- `tests/integration/test_telegram_flows.py` — user flow messages including account linking, saved passenger selection, opt-in track auto-book with the setup intro and return to tracks on cancel, progress edits, cancellation, admin test settings and admin test run, «Мои билеты» list/card/ride/refund/cancellation flows, multi-ticket cancellation, and expired-session relinking returning to tickets.
+- `tests/integration/test_telegram_flows.py` — user flow messages including account linking, saved passenger selection, opt-in track auto-book with the setup intro and return to tracks on cancel, progress edits, cancellation confirmation, admin test settings and admin test run, «Мои билеты» list/card/ride/refund/cancellation flows, multi-ticket cancellation, expired-session relinking returning to tickets, settings, main-menu ticket count timeout, and departure reminders.
 - `tests/integration/test_tracking.py` — track job, reactivation, retry pause, before-departure cutoff, and `TestTrackUseCase` search window.
-- `tests/unit/test_keyboards.py` — main menu entries for «🎫 Мои билеты» and «🤖 Автобронирование» appear only with **Auto-book permission**, plus reactivation and cutoff buttons.
+- `tests/integration/test_departure_reminders.py` — reminder hours settings validation, due-window selection, one-time delivery state, cancelled/departed/inactive exclusions, and per-user lead time.
+- `tests/unit/test_formatters.py` — user-facing booking messages hide ticket numbers and order ids, show the driver phone, and format departure reminders.
+- `tests/unit/test_keyboards.py` — main menu entries for «🎫 Мои билеты» and «🤖 Автобронирование» appear only with **Auto-book permission**, plus settings, reminder options, cancel confirmation, reactivation, and cutoff buttons.
 
 Run the checks with:
 
