@@ -8,10 +8,12 @@ from typing import Any
 
 import aiosqlite
 
+from bus_bot.adapters.db.migrations import MigrationReport, run_migrations
 from bus_bot.domain.constants import (
     DEFAULT_AUTO_BOOK_TRACK_LIMIT,
     DEFAULT_NOTIFY_LIMIT,
     DEFAULT_REMINDER_HOURS,
+    DEFAULT_TIMEZONE,
     DEFAULT_TRACK_LIMIT,
 )
 from bus_bot.domain.lifecycle import (
@@ -118,8 +120,16 @@ def _sql_set_clause(values: Mapping[str, object]) -> tuple[str, list[object]]:
 
 
 class SqliteDatabase:
-    def __init__(self, path: Path) -> None:
+    def __init__(
+        self,
+        path: Path,
+        *,
+        timezone: str = DEFAULT_TIMEZONE,
+        auto_migrate: bool = True,
+    ) -> None:
         self._path = path
+        self._timezone = timezone
+        self._auto_migrate = auto_migrate
         self._conn: aiosqlite.Connection | None = None
         self._write_lock = asyncio.Lock()
         self._in_transaction: ContextVar[bool] = ContextVar("sqlite_in_transaction", default=False)
@@ -193,6 +203,11 @@ class SqliteDatabase:
     @property
     def auto_book_orders(self) -> SqliteAutoBookOrderRepository:
         return self._auto_book_orders
+
+    async def prepare(self) -> MigrationReport | None:
+        if not self._auto_migrate:
+            return None
+        return await run_migrations(self._path, self._timezone)
 
     async def connect(self) -> None:
         if self._conn is not None:

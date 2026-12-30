@@ -29,8 +29,10 @@ async def test_mongodb_repositories() -> None:
     clock = FixedClock()
     connected = False
     try:
-        await db.connect()
+        report = await db.prepare()
         connected = True
+        assert report is None
+        await db.connect()
         profile = make_profile()
         created = await db.users.create(
             profile,

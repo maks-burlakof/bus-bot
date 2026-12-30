@@ -15,6 +15,7 @@ from bus_bot.domain.constants import (
     DEFAULT_AUTO_BOOK_TRACK_LIMIT,
     DEFAULT_NOTIFY_LIMIT,
     DEFAULT_REMINDER_HOURS,
+    DEFAULT_TIMEZONE,
     DEFAULT_TRACK_LIMIT,
 )
 from bus_bot.domain.lifecycle import (
@@ -53,6 +54,7 @@ from bus_bot.domain.models import (
     User,
     UserRole,
 )
+from bus_bot.ports.database import MigrationReport
 
 Document = dict[str, Any]
 Collection = AsyncCollection[Document]
@@ -103,7 +105,7 @@ def _user(doc: Document) -> User:
         language_code=doc.get("language_code"),
         is_active=bool(doc.get("is_active", True)),
         role=UserRole(doc.get("role", "user")),
-        timezone=str(doc.get("timezone", "Europe/Minsk")),
+        timezone=str(doc.get("timezone", DEFAULT_TIMEZONE)),
         created_at=_dt(doc["created_at"]),
         updated_at=_dt(doc["updated_at"]),
         last_seen_at=_opt_dt(doc.get("last_seen_at")),
@@ -280,6 +282,7 @@ class MongoDatabase:
             appname="bus-bot",
         )
         self._database = self._client[database_name]
+        self._schema_ready = False
         self._in_transaction: ContextVar[bool] = ContextVar("mongo_in_transaction", default=False)
         self._counters = self._database["counters"]
         self._users = MongoUserRepository(self._database["users"], self)
@@ -361,8 +364,16 @@ class MongoDatabase:
     def auto_book_orders(self) -> MongoAutoBookOrderRepository:
         return self._auto_book_orders
 
+    async def prepare(self) -> MigrationReport | None:
+        await self._ensure_schema()
+        return None
+
     async def connect(self) -> None:
         await self._client.admin.command("ping")
+        if not self._schema_ready:
+            await self._ensure_schema()
+
+    async def _ensure_schema(self) -> None:
         existing = set(await self._database.list_collection_names())
         for name in _COLLECTION_NAMES:
             if name in existing:
@@ -450,9 +461,11 @@ class MongoDatabase:
             [("used_at", 1), ("revoked_at", 1), ("created_at", 1)],
             name="idx_invites_available",
         )
+        self._schema_ready = True
 
     async def drop(self) -> None:
         await self._client.drop_database(self._database.name)
+        self._schema_ready = False
 
     async def close(self) -> None:
         await self._client.close()

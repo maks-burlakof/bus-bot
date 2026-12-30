@@ -37,7 +37,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DOCS_DIR = ROOT / "docs"
 SETTINGS_FILE = ROOT / "src/bus_bot/config/settings.py"
-MIGRATIONS_FILE = ROOT / "src/bus_bot/adapters/db/migrations.py"
+MIGRATIONS_SCHEMA_FILE = ROOT / "src/bus_bot/adapters/db/migrations/schema.py"
 ROUTERS_DIR = ROOT / "src/bus_bot/drivers/telegram/routers"
 PYPROJECT_FILE = ROOT / "pyproject.toml"
 ENV_EXAMPLE_FILE = ROOT / ".env.example"
@@ -194,7 +194,7 @@ def expected_commands() -> set[str]:
 
 
 def expected_tables() -> set[str]:
-    text = MIGRATIONS_FILE.read_text(encoding="utf-8")
+    text = MIGRATIONS_SCHEMA_FILE.read_text(encoding="utf-8")
     tables = set(re.findall(r"CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?\s+[\"']?([a-zA-Z_][a-zA-Z0-9_]*)", text, re.I))
     return {name for name in tables if name != "schema_migrations" and not name.startswith("legacy_")}
 

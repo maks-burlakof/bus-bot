@@ -1,5 +1,7 @@
 from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass, field
 from datetime import date, datetime, time
+from pathlib import Path
 from typing import Protocol
 
 from bus_bot.domain.models import (
@@ -479,6 +481,18 @@ class AutoBookOrderRepository(Protocol):
         ...
 
 
+@dataclass(slots=True)
+class MigrationReport:
+    applied: list[int] = field(default_factory=list)
+    imported_users: int = 0
+    imported_notify: int = 0
+    imported_tracks: int = 0
+    imported_searches: int = 0
+    imported_invites: int = 0
+    warnings: list[str] = field(default_factory=list)
+    backup_path: Path | None = None
+
+
 class Database(Protocol):
     @property
     def users(self) -> UserRepository: ...
@@ -521,6 +535,10 @@ class Database(Protocol):
 
     @property
     def auto_book_orders(self) -> AutoBookOrderRepository: ...
+
+    async def prepare(self) -> MigrationReport | None:
+        """Make storage ready before use; adapters own migrations and schema setup."""
+        ...
 
     async def connect(self) -> None: ...
 

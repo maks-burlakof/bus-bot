@@ -8,6 +8,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from bus_bot.adapters.db.migrations import run_migrations
+from bus_bot.domain.constants import DEFAULT_TIMEZONE
 
 
 def main() -> None:
@@ -17,7 +18,7 @@ def main() -> None:
     parser.add_argument("--timezone", default=None)
     args = parser.parse_args()
     path = args.database or Path(os.environ.get("DATABASE_PATH", "data/users.db"))
-    timezone = args.timezone or os.environ.get("TIMEZONE", "Europe/Minsk")
+    timezone = args.timezone or os.environ.get("TIMEZONE", DEFAULT_TIMEZONE)
     report = asyncio.run(run_migrations(path, timezone))
     print(f"applied={report.applied}")
     print(f"backup={report.backup_path}")
