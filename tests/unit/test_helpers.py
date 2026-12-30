@@ -72,6 +72,12 @@ def _track(status: TrackStatus = TrackStatus.ACTIVE) -> TrackedRide:
     )
 
 
+def test_user_display_name_fallbacks() -> None:
+    assert _user().display_name == "Test User"
+    assert replace(_user(), first_name=None, last_name=None).display_name == "@tester"
+    assert replace(_user(), first_name=None, last_name=None, username=None).display_name == "1001"
+
+
 def _summary(
     *,
     active: bool = True,

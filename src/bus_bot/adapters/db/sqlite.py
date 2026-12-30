@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from datetime import UTC, date, datetime, time
@@ -13,6 +13,17 @@ from bus_bot.domain.constants import (
     DEFAULT_NOTIFY_LIMIT,
     DEFAULT_REMINDER_HOURS,
     DEFAULT_TRACK_LIMIT,
+)
+from bus_bot.domain.lifecycle import (
+    TrackMutation,
+    pending_reminder_query,
+    plan_track_cleanup,
+    reminder_sent_update,
+    select_pending_departure_reminders,
+    track_auto_book_cutoff,
+    track_reactivation,
+    track_retry,
+    track_status_update,
 )
 from bus_bot.domain.models import (
     AccessRequest,
@@ -87,6 +98,23 @@ def _time(value: str) -> time:
 
 def _bool(value: int) -> bool:
     return bool(value)
+
+
+def _sql_value(value: object) -> object:
+    if isinstance(value, datetime):
+        return _iso(value)
+    if isinstance(value, bool):
+        return int(value)
+    return value
+
+
+def _sql_set_clause(values: Mapping[str, object]) -> tuple[str, list[object]]:
+    assignments: list[str] = []
+    params: list[object] = []
+    for column, value in values.items():
+        assignments.append(f"{column} = ?")
+        params.append(_sql_value(value))
+    return ", ".join(assignments), params
 
 
 class SqliteDatabase:
@@ -967,24 +995,7 @@ class SqliteTrackRepository:
         status: TrackStatus,
         now: datetime,
     ) -> TrackedRide | None:
-        row = await self._db.fetch_one(
-            f"SELECT {_TRACK_COLUMNS} FROM tracked_rides WHERE id = ? AND status = 'active'",
-            (track_id,),
-        )
-        if row is None:
-            return None
-        stamp = _iso(now)
-        if status in {TrackStatus.FOUND, TrackStatus.BOOKED}:
-            await self._db.execute(
-                "UPDATE tracked_rides SET status = ?, updated_at = ?, found_at = ? WHERE id = ?",
-                (status.value, stamp, stamp, track_id),
-            )
-        else:
-            await self._db.execute(
-                "UPDATE tracked_rides SET status = ?, updated_at = ? WHERE id = ?",
-                (status.value, stamp, track_id),
-            )
-        return await self.get(track_id)
+        return await self._apply_track_mutation(track_id, track_status_update(status, now))
 
     async def reactivate(
         self,
@@ -992,16 +1003,7 @@ class SqliteTrackRepository:
         user_id: int,
         now: datetime,
     ) -> TrackedRide | None:
-        stamp = _iso(now)
-        updated = await self._db.execute_rowcount(
-            "UPDATE tracked_rides SET status = 'active', checks_count = 0, found_at = NULL, "
-            "retry_at = ?, updated_at = ? WHERE id = ? AND user_id = ? "
-            "AND status IN ('found', 'booked', 'cancelled')",
-            (stamp, stamp, track_id, user_id),
-        )
-        if updated == 0:
-            return None
-        return await self.get(track_id)
+        return await self._apply_track_mutation(track_id, track_reactivation(now), user_id=user_id)
 
     async def schedule_retry(
         self,
@@ -1009,25 +1011,40 @@ class SqliteTrackRepository:
         retry_at: datetime,
         now: datetime,
     ) -> TrackedRide | None:
-        updated = await self._db.execute_rowcount(
-            "UPDATE tracked_rides SET status = 'active', retry_at = ?, updated_at = ? "
-            "WHERE id = ? AND status IN ('active', 'found')",
-            (_iso(retry_at), _iso(now), track_id),
-        )
-        if updated == 0:
-            return None
-        return await self.get(track_id)
+        return await self._apply_track_mutation(track_id, track_retry(retry_at, now))
 
     async def disable_auto_book_for_departure(
         self,
         track_id: int,
         now: datetime,
     ) -> TrackedRide | None:
-        stamp = _iso(now)
+        return await self._apply_track_mutation(track_id, track_auto_book_cutoff(now))
+
+    async def _apply_track_mutation(
+        self,
+        track_id: int,
+        mutation: TrackMutation,
+        *,
+        user_id: int | None = None,
+    ) -> TrackedRide | None:
+        assignments, params = _sql_set_clause(mutation.values)
+        status_placeholders = ", ".join("?" for _ in mutation.allowed_statuses)
+        conditions = ["id = ?", f"status IN ({status_placeholders})"]
+        values: list[object] = [
+            *params,
+            track_id,
+            *(status.value for status in mutation.allowed_statuses),
+        ]
+        if user_id is not None:
+            conditions.append("user_id = ?")
+            values.append(user_id)
+        if mutation.require_auto_book:
+            conditions.append("auto_book = 1")
+        if mutation.require_auto_book_disabled_at_unset:
+            conditions.append("auto_book_disabled_at IS NULL")
         updated = await self._db.execute_rowcount(
-            "UPDATE tracked_rides SET auto_book = 0, auto_book_disabled_at = ?, updated_at = ? "
-            "WHERE id = ? AND status = 'active' AND auto_book = 1 AND auto_book_disabled_at IS NULL",
-            (stamp, stamp, track_id),
+            f"UPDATE tracked_rides SET {assignments} WHERE {' AND '.join(conditions)}",
+            values,
         )
         if updated == 0:
             return None
@@ -1044,21 +1061,10 @@ class SqliteTrackRepository:
         max_history: int,
     ) -> list[TrackedRide]:
         rows = await self.list_inactive(user_id)
-        seen: set[tuple[date, str, str]] = set()
-        keep: list[TrackedRide] = []
-        for row in rows:
-            if row.travel_date < today:
-                await self.delete(row.id)
-                continue
-            key = (row.travel_date, row.city_from, row.city_to)
-            if key in seen:
-                await self.delete(row.id)
-                continue
-            seen.add(key)
-            keep.append(row)
-        for row in keep[max_history:]:
-            await self.delete(row.id)
-        return keep[:max_history]
+        plan = plan_track_cleanup(rows, today, max_history)
+        for track_id in plan.removed_ids:
+            await self._db.execute("DELETE FROM tracked_rides WHERE id = ?", (track_id,))
+        return plan.kept
 
     async def list_recent_inactive(
         self,
@@ -1661,6 +1667,7 @@ class SqliteAutoBookOrderRepository:
         return _auto_book_order_from_row(row) if row else None
 
     async def list_booked_pending_reminders(self, today: date) -> list[tuple[AutoBookOrder, User]]:
+        query = pending_reminder_query(today)
         rows = await self._db.fetch_all(
             "SELECT "
             "o.id AS o_id, o.user_id AS o_user_id, o.track_id AS o_track_id, "
@@ -1680,19 +1687,18 @@ class SqliteAutoBookOrderRepository:
             "u.notify_limit AS u_notify_limit, u.track_limit AS u_track_limit, "
             "u.reminder_hours AS u_reminder_hours "
             "FROM auto_book_orders o JOIN users u ON u.user_id = o.user_id "
-            "WHERE o.status = 'booked' AND o.reminder_sent_at IS NULL "
-            "AND o.travel_date IS NOT NULL AND o.departure_time IS NOT NULL "
-            "AND o.travel_date >= ? AND u.is_active = 1 "
-            "ORDER BY o.travel_date, o.departure_time, o.id",
-            (today.isoformat(),),
+            "WHERE o.status = ? AND o.reminder_sent_at IS NULL AND o.travel_date >= ?",
+            (query.status.value, query.min_travel_date.isoformat()),
         )
-        return [(_auto_book_order_from_prefixed(row, "o_"), _user_from_prefixed(row, "u_")) for row in rows]
+        pairs = [(_auto_book_order_from_prefixed(row, "o_"), _user_from_prefixed(row, "u_")) for row in rows]
+        return select_pending_departure_reminders(pairs, today)
 
     async def mark_reminder_sent(self, order_id: int, now: datetime) -> AutoBookOrder | None:
-        stamp = _iso(now)
-        await self._db.execute(
-            "UPDATE auto_book_orders SET reminder_sent_at = ?, updated_at = ? "
-            "WHERE id = ? AND reminder_sent_at IS NULL",
-            (stamp, stamp, order_id),
+        assignments, params = _sql_set_clause(reminder_sent_update(now))
+        updated = await self._db.execute_rowcount(
+            f"UPDATE auto_book_orders SET {assignments} WHERE id = ? AND reminder_sent_at IS NULL",
+            [*params, order_id],
         )
+        if updated == 0:
+            return None
         return await self.get(order_id)

@@ -37,6 +37,11 @@ the default for local development and production. The SQLite adapter stores
 data in [DATABASE_PATH](../reference/configuration.md#database_path) and remains
 for legacy imports and SQLite tests. Both implement the same repositories; see
 the [data model](../reference/data-model.md) for the persisted entities.
+Backend-neutral **Tracked ride** and **Auto-book order** lifecycle rules —
+transition guards, stamped fields, inactive history retention, and
+**Departure reminder** eligibility — live in
+`src/bus_bot/domain/lifecycle.py`; both adapters apply those rules over their
+storage primitives.
 
 `Database.transaction()` is implemented by both adapters. The MongoDB adapter
 binds a PyMongo session to the current task and opens a multi-document

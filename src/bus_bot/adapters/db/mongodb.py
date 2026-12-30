@@ -17,6 +17,17 @@ from bus_bot.domain.constants import (
     DEFAULT_REMINDER_HOURS,
     DEFAULT_TRACK_LIMIT,
 )
+from bus_bot.domain.lifecycle import (
+    TrackMutation,
+    pending_reminder_query,
+    plan_track_cleanup,
+    reminder_sent_update,
+    select_pending_departure_reminders,
+    track_auto_book_cutoff,
+    track_reactivation,
+    track_retry,
+    track_status_update,
+)
 from bus_bot.domain.models import (
     AccessRequest,
     AccessRequestStatus,
@@ -1041,15 +1052,7 @@ class MongoTrackRepository:
         status: TrackStatus,
         now: datetime,
     ) -> TrackedRide | None:
-        values: dict[str, Any] = {"status": status.value, "updated_at": now}
-        if status in {TrackStatus.FOUND, TrackStatus.BOOKED}:
-            values["found_at"] = now
-        document = await self.collection.find_one_and_update(
-            {"_id": track_id, "status": "active"},
-            {"$set": values},
-            return_document=ReturnDocument.AFTER,
-        )
-        return _track(document) if document else None
+        return await self._apply_track_mutation(track_id, track_status_update(status, now))
 
     async def reactivate(
         self,
@@ -1057,24 +1060,7 @@ class MongoTrackRepository:
         user_id: int,
         now: datetime,
     ) -> TrackedRide | None:
-        document = await self.collection.find_one_and_update(
-            {
-                "_id": track_id,
-                "user_id": user_id,
-                "status": {"$in": ["found", "booked", "cancelled"]},
-            },
-            {
-                "$set": {
-                    "status": TrackStatus.ACTIVE.value,
-                    "checks_count": 0,
-                    "found_at": None,
-                    "retry_at": now,
-                    "updated_at": now,
-                }
-            },
-            return_document=ReturnDocument.AFTER,
-        )
-        return _track(document) if document else None
+        return await self._apply_track_mutation(track_id, track_reactivation(now), user_id=user_id)
 
     async def schedule_retry(
         self,
@@ -1082,26 +1068,35 @@ class MongoTrackRepository:
         retry_at: datetime,
         now: datetime,
     ) -> TrackedRide | None:
-        document = await self.collection.find_one_and_update(
-            {"_id": track_id, "status": {"$in": ["active", "found"]}},
-            {"$set": {"status": TrackStatus.ACTIVE.value, "retry_at": retry_at, "updated_at": now}},
-            return_document=ReturnDocument.AFTER,
-        )
-        return _track(document) if document else None
+        return await self._apply_track_mutation(track_id, track_retry(retry_at, now))
 
     async def disable_auto_book_for_departure(
         self,
         track_id: int,
         now: datetime,
     ) -> TrackedRide | None:
+        return await self._apply_track_mutation(track_id, track_auto_book_cutoff(now))
+
+    async def _apply_track_mutation(
+        self,
+        track_id: int,
+        mutation: TrackMutation,
+        *,
+        user_id: int | None = None,
+    ) -> TrackedRide | None:
+        filters: dict[str, Any] = {
+            "_id": track_id,
+            "status": {"$in": [status.value for status in mutation.allowed_statuses]},
+        }
+        if user_id is not None:
+            filters["user_id"] = user_id
+        if mutation.require_auto_book:
+            filters["auto_book"] = True
+        if mutation.require_auto_book_disabled_at_unset:
+            filters["auto_book_disabled_at"] = None
         document = await self.collection.find_one_and_update(
-            {
-                "_id": track_id,
-                "status": "active",
-                "auto_book": True,
-                "auto_book_disabled_at": None,
-            },
-            {"$set": {"auto_book": False, "auto_book_disabled_at": now, "updated_at": now}},
+            filters,
+            {"$set": mutation.values},
             return_document=ReturnDocument.AFTER,
         )
         return _track(document) if document else None
@@ -1117,23 +1112,10 @@ class MongoTrackRepository:
         max_history: int,
     ) -> list[TrackedRide]:
         rows = await self.list_inactive(user_id)
-        seen: set[tuple[date, str, str]] = set()
-        keep: list[TrackedRide] = []
-        removed_ids: list[int] = []
-        for row in rows:
-            if row.travel_date < today:
-                removed_ids.append(row.id)
-                continue
-            key = (row.travel_date, row.city_from, row.city_to)
-            if key in seen:
-                removed_ids.append(row.id)
-                continue
-            seen.add(key)
-            keep.append(row)
-        removed_ids.extend(row.id for row in keep[max_history:])
-        if removed_ids:
-            await self.collection.delete_many({"_id": {"$in": removed_ids}})
-        return keep[:max_history]
+        plan = plan_track_cleanup(rows, today, max_history)
+        if plan.removed_ids:
+            await self.collection.delete_many({"_id": {"$in": plan.removed_ids}})
+        return plan.kept
 
     async def list_recent_inactive(
         self,
@@ -1712,27 +1694,23 @@ class MongoAutoBookOrderRepository:
         return _auto_book_order(document) if document else None
 
     async def list_booked_pending_reminders(self, today: date) -> list[tuple[AutoBookOrder, User]]:
+        query = pending_reminder_query(today)
         cursor = self.collection.find(
             {
-                "status": AutoBookOrderStatus.BOOKED.value,
-                "reminder_sent_at": None,
-                "travel_date": {"$gte": today.isoformat()},
-                "departure_time": {"$ne": None},
+                "status": query.status.value,
+                "reminder_sent_at": query.reminder_sent_at,
+                "travel_date": {"$gte": query.min_travel_date.isoformat()},
             }
-        ).sort([("travel_date", 1), ("departure_time", 1), ("_id", 1)])
+        )
         orders = [_auto_book_order(document) async for document in cursor]
         users = await self._users.get_many({order.user_id for order in orders})
-        result: list[tuple[AutoBookOrder, User]] = []
-        for order in orders:
-            user = users.get(order.user_id)
-            if user is not None and user.is_active:
-                result.append((order, user))
-        return result
+        pairs = [(order, users[order.user_id]) for order in orders if order.user_id in users]
+        return select_pending_departure_reminders(pairs, today)
 
     async def mark_reminder_sent(self, order_id: int, now: datetime) -> AutoBookOrder | None:
         document = await self.collection.find_one_and_update(
             {"_id": order_id, "reminder_sent_at": None},
-            {"$set": {"reminder_sent_at": now, "updated_at": now}},
+            {"$set": reminder_sent_update(now)},
             return_document=ReturnDocument.AFTER,
         )
         return _auto_book_order(document) if document else None
