@@ -260,7 +260,7 @@ The «Тест» screen in the admin panel has two modes: «Track + Autobook» (
 - it creates a new **Tracked ride** for the first matching ride, and when the test runs with autobook it marks that track as an **Auto-book track**;
 - if nothing is found in the window, the bot shows the «не нашел рейсов» message.
 
-With autobook enabled, `run_autobook_test` runs the real user flow: seats-available notification, progress updates, and the success or failure message. It books a real ticket with cash payment; the test does not cancel the order automatically. The admin should cancel it from the message button or in Atlasbus. The created test track stays in the database.
+With autobook enabled, `run_autobook_test` (a thin delegate to `AutoBookTestWorkflow`) runs the real user flow: seats-available notification, progress updates, and the success or failure message. It books a real ticket with cash payment; the test does not cancel the order automatically. The admin should cancel it from the message button or in Atlasbus. The created test track stays in the database.
 
 ## Configuration
 
@@ -279,7 +279,7 @@ Settings live in `src/bus_bot/config/settings.py`. Auto-book uses [ATLAS_BASE_UR
 9. **Token storage is sensitive.** Do not log tokens, phone numbers, or personal data. URL logging masks long digit sequences. The refresh token is stored encrypted and rotates on every refresh.
 10. **Failures after order creation cancel the order.** The cleanup calls `POST /api/orders/{order_id}/cancel`; cancellation can itself fail with 412 «has no tickets to cancel» when the order never received a ticket. Log the cleanup failure and keep the original error.
 11. **Failed booking is retried with a pause.** On failure, including `409` seat taken, the **Tracked ride** remains `active` with `retry_at` set five minutes (`AUTO_BOOK_RETRY_PAUSE_SECONDS`) ahead; the track job skips it until then. When a seat appears again, the bot sends «Место снова появилось — пробую забронировать билет» and retries until departure or success. On success the track becomes `booked`. Cancelling the **Auto-book order** from the success message or [My tickets](learn/my-tickets.md) leaves the track `booked`; the cancelled order surfaces show «🔄 Вернуть в отслеживание» to reactivate it before departure. One hour before departure, an active auto-book track with no seats is disabled once with a notice and re-enable button; see [Auto-book before departure](learn/tracking-and-reminders.md#auto-book-before-departure).
-12. **Async progress is separate from booking.** Progress updates run in a background task, so long operator confirmation does not block other Telegram users. Stop the task on success or failure and edit the same message.
+12. **Async progress is separate from booking.** `AutoBookFlow` runs progress updates in a background task, so long operator confirmation does not block other Telegram users. Stop the task on success or failure and edit the same message.
 13. **Admin test side effects.** The test creates a real **Auto-book track** and can create a real cash **Auto-book order** on the admin's account. The current test does not cancel the order or remove the test track.
 14. **Test ride search is bounded by a month and existing tracks.** `TestTrackUseCase` searches 30 days and skips dates where the admin already has a track for Витебск → Минск and rides with zero free seats. If all available dates are occupied, the test reports no rides.
 15. **Orders without tickets cannot be cancelled.** An order stuck in `unknown` has no tickets, so `POST /api/orders/{order_id}/cancel` returns 412. Verify first; if the site never creates the ticket, the order may remain unusable until it is cleaned up on the Atlasbus side.
@@ -316,7 +316,8 @@ Settings live in `src/bus_bot/config/settings.py`. Auto-book uses [ATLAS_BASE_UR
 | `src/bus_bot/use_cases/departure_reminders.py` | `DepartureReminderJobUseCase` (selects booked orders due for a reminder by user setting) and `MarkDepartureReminderSentUseCase` |
 | `src/bus_bot/use_cases/users.py` | `SetAutoBookSettingsUseCase` (permission and limit; preserves auto-book tracks when permission is off, disables excess tracks when the limit is lowered while on) and `SetReminderHoursUseCase` |
 | `src/bus_bot/use_cases/auto_book.py` | `GetAutoBookOrderByIdUseCase` for confirmation screens and order lookups |
-| `src/bus_bot/bootstrap.py` | Container wiring, `run_track_job`, `run_departure_reminder_job`, `run_autobook_test`, progress loop, permission check before booking |
+| `src/bus_bot/workflows/` | Job workflows: `TrackJobWorkflow` (seat notifications, auto-book, retry scheduling, cutoff notices), `NotifyJobWorkflow`, `DepartureReminderJobWorkflow`, `AutoBookFlow` (progress presentation and booking messages), `AutoBookTestWorkflow`, and `JobFailureHandler` |
+| `src/bus_bot/bootstrap.py` | Container wiring (use cases, adapters, workflows, dispatcher) and thin `run_*` job delegates |
 | `src/bus_bot/drivers/telegram/routers/tickets.py`, `src/bus_bot/drivers/telegram/routers/menu.py` | «Мои билеты» router and screens (list, order card, ride details, refund confirmation); main menu statistics and optional Atlasbus ticket count with timeout |
 | `src/bus_bot/drivers/telegram/routers/settings.py`, `src/bus_bot/drivers/telegram/helpers.py` | «⚙️ Ещё» → «⚙️ Настройки» screens and main menu view |
 | `src/bus_bot/drivers/telegram/routers/autobook.py` | User UI: account linking (returning to tickets when started there), passenger choice, track toggle, success-message order cancellation with confirmation |
