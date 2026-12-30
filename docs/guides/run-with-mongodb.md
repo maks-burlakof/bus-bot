@@ -11,10 +11,10 @@ In the Atlas project and cluster, keep two databases:
 - `bus-bot-dev` for local development and integration tests;
 - `bus_bot` for production.
 
-MongoDB creates a database on the first write. `MongoDatabase.connect()` also
-creates every collection and index it needs, so there is no separate schema
-migration step for MongoDB. SQLite remains available for importing a legacy
-backup and for the SQLite migration tests.
+MongoDB creates a database on the first write. `MongoDatabase.prepare()` and
+`MongoDatabase.connect()` ensure every collection and index it needs exists, so
+there is no separate schema migration step for MongoDB. SQLite remains
+available for importing a legacy backup and for the SQLite migration tests.
 
 ## Steps
 
@@ -49,9 +49,9 @@ backup and for the SQLite migration tests.
    docker compose up -d --build
    ```
 
-   MongoDB needs no migration runner. `MongoDatabase.connect()` creates the
-   collections and indexes it needs; the startup path skips SQLite migrations
-   when the backend is MongoDB.
+   MongoDB needs no migration runner. `Database.prepare()` lets the backend
+   make storage ready: `MongoDatabase` creates the collections and indexes it
+   needs, while the SQLite adapter runs its migration runner.
 
 4. (Optional) Run the MongoDB integration test against the development
    database or a local replica set:

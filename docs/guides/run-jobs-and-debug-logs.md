@@ -14,9 +14,9 @@ logs.
    ```
 
    Add `--log` to raise the configured level to `DEBUG` for that run. The
-   command starts the container, runs startup (including SQLite migrations when
-   [AUTO_MIGRATE](../reference/configuration.md#auto_migrate) is enabled),
-   invokes the job, and shuts down. See
+   command starts the container, runs startup (storage preparation, including
+   SQLite migrations when [AUTO_MIGRATE](../reference/configuration.md#auto_migrate)
+   is enabled), invokes the job, and shuts down. See
    [bot-reminder](../reference/cli.md#bot-reminder).
 
 2. Follow the logs. For Docker Compose use either Compose directly or the

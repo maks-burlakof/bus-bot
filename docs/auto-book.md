@@ -233,7 +233,7 @@ The bot does not read the user's saved stops from the website's localStorage. It
 
 ## Data model
 
-MongoDB (the default backend) implements the model in `src/bus_bot/adapters/db/mongodb.py` with collections, indexes, and transactions; SQLite migrations in `src/bus_bot/adapters/db/migrations.py` create the same model for legacy imports and tests.
+MongoDB (the default backend) implements the model in `src/bus_bot/adapters/db/mongodb.py` with collections, indexes, and transactions; SQLite migrations under `src/bus_bot/adapters/db/migrations/` create the same model for legacy imports and tests.
 
 - `users`: `auto_book_enabled` (default off), `auto_book_track_limit` (default 10), and `reminder_hours` (default 3; allowed choices 1, 3, 6, 12, 24).
 - `atlas_accounts`: one row per user: `user_id`, `phone`, `atlas_user_id`, encrypted `refresh_token`, `status` (`active` / `expired`), timestamps, `verified_at`.
@@ -323,7 +323,7 @@ Settings live in `src/bus_bot/config/settings.py`. Auto-book uses [ATLAS_BASE_UR
 | `src/bus_bot/drivers/telegram/routers/track.py` | Track list/toggle, hiding the auto-book button without permission, admin test execution |
 | `src/bus_bot/drivers/telegram/routers/admin.py` | Admin test settings and admin actions |
 | `src/bus_bot/adapters/telegram/notifier.py`, `src/bus_bot/drivers/telegram/formatters.py`, `src/bus_bot/drivers/telegram/keyboards.py` | Notifications, departure reminder messages, progress/success/failure texts, ticket list/card/ride/refund/error screens, cancel confirmation and open-order buttons |
-| `src/bus_bot/ports/database.py`, `src/bus_bot/adapters/db/migrations.py`, `src/bus_bot/adapters/db/sqlite.py`, `src/bus_bot/adapters/db/mongodb.py` | Persistence of accounts, passenger profiles, **Auto-book orders**, reminder settings, and reminder delivery state, including `get_by_atlas_order_id` |
+| `src/bus_bot/ports/database.py`, `src/bus_bot/adapters/db/migrations/`, `src/bus_bot/adapters/db/sqlite.py`, `src/bus_bot/adapters/db/mongodb.py` | Persistence of accounts, passenger profiles, **Auto-book orders**, reminder settings, and reminder delivery state, including `get_by_atlas_order_id` |
 | `src/bus_bot/config/settings.py` | Configuration values listed above |
 
 ## Tests
