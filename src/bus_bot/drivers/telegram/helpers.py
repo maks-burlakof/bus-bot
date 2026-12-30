@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Sequence
 from datetime import date, datetime
@@ -9,9 +10,12 @@ from zoneinfo import ZoneInfo
 
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message, ReplyKeyboardRemove
 
+from bus_bot.domain.constants import MENU_TICKETS_TIMEOUT_SECONDS
+from bus_bot.domain.errors import AtlasError, AutoBookError
 from bus_bot.domain.models import (
     AccessRequest,
     AccessRequestStatus,
+    AtlasAccountStatus,
     NotifySubscription,
     SystemState,
     TrackedRideView,
@@ -41,6 +45,20 @@ def _is_admin(container: Container, chat_id: int, user: User | None) -> bool:
     return chat_id == container.settings.admin_chat_id or (user is not None and user.role is UserRole.ADMIN)
 
 
+async def _menu_tickets_count(container: Container, user_id: int, user: User | None) -> int | None:
+    if user is None or not user.auto_book_enabled:
+        return None
+    overview = await container.autobook_overview(user_id)
+    account = overview.account if overview is not None else None
+    if account is None or account.status is not AtlasAccountStatus.ACTIVE:
+        return None
+    try:
+        async with asyncio.timeout(MENU_TICKETS_TIMEOUT_SECONDS):
+            return await container.count_atlas_tickets(user_id)
+    except TimeoutError, AtlasError, AutoBookError:
+        return None
+
+
 async def _menu_view(
     container: Container,
     chat_id: int,
@@ -50,11 +68,11 @@ async def _menu_view(
 ) -> tuple[str, InlineKeyboardMarkup]:
     overview = await container.user_overview(user_id)
     user = await container.get_user(user_id)
-    text = (
-        container.catalog.get("menu_header")
-        + "\n\n"
-        + container.catalog.get("menu_stats") % (overview.notify_dates, overview.tracked_rides, overview.favorites)
-    )
+    stats = container.catalog.get("menu_stats") % (overview.tracked_rides, overview.notify_dates)
+    tickets_count = await _menu_tickets_count(container, user_id, user)
+    if tickets_count is not None:
+        stats += "\n" + container.catalog.get("menu_tickets") % tickets_count
+    text = container.catalog.get("menu_header") + "\n\n" + stats
     admin_flag = _is_admin(container, chat_id, user) if is_admin is None else is_admin
     keyboard = main_menu_keyboard(
         admin_flag,

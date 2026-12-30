@@ -38,6 +38,7 @@ from bus_bot.use_cases.auto_book import (
     AutoBookTestResult,
     AutoBookTicketUseCase,
     CancelAutoBookOrderUseCase,
+    GetAutoBookOrderByIdUseCase,
     GetAutoBookOrderUseCase,
     GetAutoBookOverviewUseCase,
     ListSavedPassengersUseCase,
@@ -46,6 +47,10 @@ from bus_bot.use_cases.auto_book import (
     describe_auto_book_error,
 )
 from bus_bot.use_cases.database_view import GetDatabaseViewUseCase
+from bus_bot.use_cases.departure_reminders import (
+    DepartureReminderJobUseCase,
+    MarkDepartureReminderSentUseCase,
+)
 from bus_bot.use_cases.feedback import SubmitFeedbackUseCase
 from bus_bot.use_cases.invites import GenerateInviteCodesUseCase, ListInviteCodesUseCase, RegisterUserUseCase
 from bus_bot.use_cases.logs import ReadLogsUseCase
@@ -61,6 +66,7 @@ from bus_bot.use_cases.notifications import (
 from bus_bot.use_cases.orders import (
     CancelAtlasOrderUseCase,
     CancelAtlasTicketUseCase,
+    CountAtlasTicketsUseCase,
     GetAtlasOrderRideUseCase,
     GetAtlasOrderUseCase,
     GetAtlasRefundQuoteUseCase,
@@ -106,6 +112,7 @@ from bus_bot.use_cases.users import (
     ListAdminUsersUseCase,
     ListUsersUseCase,
     SetAutoBookSettingsUseCase,
+    SetReminderHoursUseCase,
     SetUserLimitsUseCase,
     StartUserUseCase,
     UnbanUserUseCase,
@@ -164,6 +171,7 @@ class Container:
         self.deny_user = DenyUserUseCase(db, clock, admin_chat_id=settings.admin_chat_id)
         self.set_user_limits = SetUserLimitsUseCase(db, clock)
         self.set_autobook_settings = SetAutoBookSettingsUseCase(db, clock)
+        self.set_reminder_hours = SetReminderHoursUseCase(db, clock)
         self.request_access = RequestAccessUseCase(db, clock, notifier)
         self.resolve_access = ResolveAccessRequestUseCase(db, clock)
         self.list_access_history = ListAccessHistoryUseCase(db)
@@ -188,6 +196,8 @@ class Container:
         )
         self.notify_job = NotifyUsersJobUseCase(db, clock)
         self.mark_notify_notified = MarkNotifyNotifiedUseCase(db, clock)
+        self.departure_reminder_job = DepartureReminderJobUseCase(db, clock)
+        self.mark_departure_reminder_sent = MarkDepartureReminderSentUseCase(db, clock)
         self.prepare_track = PrepareTrackSelectionUseCase(db, clock)
         self.add_track = AddTrackedRideUseCase(db, clock)
         self.remove_track = RemoveTrackedRideUseCase(db, clock)
@@ -204,6 +214,7 @@ class Container:
         self.get_atlas_id_token = GetAtlasIdTokenUseCase(db, clock, self.atlas_client, self._atlas_cipher)
         self.autobook_overview = GetAutoBookOverviewUseCase(db)
         self.get_auto_book_order = GetAutoBookOrderUseCase(db)
+        self.get_auto_book_order_by_id = GetAutoBookOrderByIdUseCase(db)
         self.list_saved_passengers = ListSavedPassengersUseCase(
             db,
             clock,
@@ -222,6 +233,7 @@ class Container:
         )
         self.cancel_auto_book_order = CancelAutoBookOrderUseCase(db, clock, self.atlas_client, self.get_atlas_id_token)
         self.list_atlas_orders = ListAtlasOrdersUseCase(db, clock, self.atlas_client, self.get_atlas_id_token)
+        self.count_atlas_tickets = CountAtlasTicketsUseCase(db, clock, self.atlas_client, self.get_atlas_id_token)
         self.get_atlas_order = GetAtlasOrderUseCase(db, clock, self.atlas_client, self.get_atlas_id_token)
         self.get_atlas_order_ride = GetAtlasOrderRideUseCase(db, clock, self.atlas_client, self.get_atlas_id_token)
         self.get_atlas_refund_quote = GetAtlasRefundQuoteUseCase(
@@ -495,6 +507,27 @@ class Container:
             candidates=len(outcome.candidates),
             sent=sent,
             expired=outcome.expired,
+            duration_ms=int((perf_counter() - started) * 1000),
+        )
+
+    async def run_departure_reminder_job(self) -> None:
+        started = perf_counter()
+        outcome = await self.departure_reminder_job()
+        sent = 0
+        for candidate in outcome.candidates:
+            order_url = f"{self.settings.atlas_base_url.rstrip('/')}/order/{candidate.order.atlas_order_id}"
+            delivery = await self.notifier.send_departure_reminder(
+                candidate.user,
+                candidate.order,
+                order_url,
+            )
+            if delivery.ok:
+                await self.mark_departure_reminder_sent(candidate.order.id)
+                sent += 1
+        logger.info(
+            "job.departure_reminders_completed",
+            candidates=len(outcome.candidates),
+            sent=sent,
             duration_ms=int((perf_counter() - started) * 1000),
         )
 

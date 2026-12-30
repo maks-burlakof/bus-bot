@@ -82,7 +82,7 @@ def _create_legacy_db(path: Path) -> None:
 async def test_fresh_database_migration(tmp_path: Path) -> None:
     path = tmp_path / "fresh.db"
     report = await run_migrations(path)
-    assert report.applied == [1, 2, 3, 4, 5, 6, 7, 8]
+    assert report.applied == [1, 2, 3, 4, 5, 6, 7, 8, 9]
     assert report.imported_users == 0
     connection = sqlite3.connect(path)
     try:
@@ -104,7 +104,7 @@ async def test_fresh_database_migration(tmp_path: Path) -> None:
             "auto_book_orders",
             "schema_migrations",
         } <= tables
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 9
         columns = {row[1] for row in connection.execute("PRAGMA table_info(users)")}
         assert {"auto_book_enabled", "auto_book_track_limit", "notify_limit", "track_limit"} <= columns
         track_columns = {row[1] for row in connection.execute("PRAGMA table_info(tracked_rides)")}
@@ -125,7 +125,7 @@ async def test_legacy_database_import(tmp_path: Path) -> None:
     path = tmp_path / "legacy.db"
     _create_legacy_db(path)
     report = await run_migrations(path, "Europe/Minsk")
-    assert report.applied == [1, 2, 3, 4, 5, 6, 7, 8]
+    assert report.applied == [1, 2, 3, 4, 5, 6, 7, 8, 9]
     assert report.backup_path is not None and report.backup_path.exists()
     assert report.imported_users == 2
     assert report.imported_notify == 1
@@ -248,7 +248,7 @@ async def test_v3_database_gets_autobook_columns(tmp_path: Path) -> None:
     finally:
         connection.close()
     report = await run_migrations(path)
-    assert report.applied == [4, 5, 6, 7, 8]
+    assert report.applied == [4, 5, 6, 7, 8, 9]
     connection = sqlite3.connect(path)
     try:
         row = connection.execute(
@@ -330,7 +330,7 @@ async def test_v4_database_migrates_tracked_rides_for_autobook(tmp_path: Path) -
         connection.close()
 
     report = await run_migrations(path)
-    assert report.applied == [5, 6, 7, 8]
+    assert report.applied == [5, 6, 7, 8, 9]
     connection = sqlite3.connect(path)
     try:
         columns = {row[1] for row in connection.execute("PRAGMA table_info(tracked_rides)")}
@@ -346,7 +346,7 @@ async def test_v4_database_migrates_tracked_rides_for_autobook(tmp_path: Path) -
         assert user_row == (10, 50, 10)
         tables = {item[0] for item in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         assert {"atlas_accounts", "passenger_profiles", "auto_book_orders"} <= tables
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 9
     finally:
         connection.close()
 
@@ -383,14 +383,14 @@ async def test_v6_database_gets_new_default_limits(tmp_path: Path) -> None:
         connection.close()
 
     report = await run_migrations(path)
-    assert report.applied == [7, 8]
+    assert report.applied == [7, 8, 9]
     connection = sqlite3.connect(path)
     try:
         rows = connection.execute(
             "SELECT user_id, auto_book_track_limit, notify_limit, track_limit FROM users ORDER BY user_id"
         ).fetchall()
         assert rows == [(1001, 10, 50, 10), (1002, 5, 7, 4)]
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 9
     finally:
         connection.close()
 
@@ -462,13 +462,13 @@ async def test_v7_database_gets_track_retry_columns(tmp_path: Path) -> None:
         connection.close()
 
     report = await run_migrations(path)
-    assert report.applied == [8]
+    assert report.applied == [8, 9]
     connection = sqlite3.connect(path)
     try:
         columns = {row[1] for row in connection.execute("PRAGMA table_info(tracked_rides)")}
         assert {"retry_at", "auto_book_disabled_at"} <= columns
         row = connection.execute("SELECT retry_at, auto_book_disabled_at FROM tracked_rides WHERE id = 1").fetchone()
         assert row == (None, None)
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 9
     finally:
         connection.close()

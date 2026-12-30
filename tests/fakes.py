@@ -125,6 +125,7 @@ class RecordingNotifier:
     auto_book_disabled: list[tuple[User, TrackedRide]] = field(default_factory=list)
     auto_book_failures: list[tuple[User, TrackedRide, str]] = field(default_factory=list)
     auto_book_success: list[tuple[User, AutoBookOrder, str]] = field(default_factory=list)
+    departures: list[tuple[User, AutoBookOrder, str]] = field(default_factory=list)
     auto_book_progress: list[tuple[User, TrackedRide, int]] = field(default_factory=list)
     auto_book_progress_updates: list[tuple[User, int, TrackedRide, int]] = field(default_factory=list)
     auto_book_failure_message_ids: list[int | None] = field(default_factory=list)
@@ -203,6 +204,15 @@ class RecordingNotifier:
         self.auto_book_success_message_ids.append(message_id)
         return DeliveryResult(ok=True, message_id=message_id)
 
+    async def send_departure_reminder(
+        self,
+        user: User,
+        order: AutoBookOrder,
+        order_url: str,
+    ) -> DeliveryResult:
+        self.departures.append((user, order, order_url))
+        return DeliveryResult(ok=True)
+
     async def send_announcement(self, user: User, text: str) -> DeliveryResult:
         self.announcements.append((user, text))
         return DeliveryResult(ok=True)
@@ -257,6 +267,7 @@ def _default_atlas_order(order_id: str) -> AtlasOrder:
         carrier_name="ООО ЮнибусБел",
         bus=AtlasBus(mark="GAZ", model="AR65R52", reg="BB 4857-7", color="Белый"),
         created_at=datetime(2026, 12, 20, 12, 0),
+        driver_phone="+375291112233",
     )
 
 

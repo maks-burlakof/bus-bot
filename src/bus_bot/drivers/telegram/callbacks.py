@@ -7,6 +7,11 @@ class MenuCB(CallbackData, prefix="menu"):
     action: str
 
 
+class SettingsCB(CallbackData, prefix="settings"):
+    action: str
+    value: int = 0
+
+
 class CalendarCB(CallbackData, prefix="cal"):
     flow: str
     action: str

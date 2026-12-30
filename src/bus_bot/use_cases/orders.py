@@ -165,6 +165,17 @@ class ListAtlasOrdersUseCase(_AtlasOrderUseCase):
             raise
 
 
+class CountAtlasTicketsUseCase(_AtlasOrderUseCase):
+    async def __call__(self, user_id: int, *, limit: int = 25) -> int:
+        try:
+            id_token = await self._id_token(user_id)
+            orders = await self._client.list_orders(id_token, limit=limit, offset=0, kind="upcoming")
+        except AtlasSessionExpiredError:
+            await _expire_account(self._db, self._clock, user_id)
+            raise
+        return sum(len(active_tickets(order)) for order in orders if is_upcoming_order(order))
+
+
 class GetAtlasOrderUseCase(_AtlasOrderUseCase):
     async def __call__(self, user_id: int, order_id: str) -> AtlasOrder:
         try:

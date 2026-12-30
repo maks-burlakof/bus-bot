@@ -5,6 +5,7 @@ from enum import StrEnum
 from bus_bot.domain.constants import (
     DEFAULT_AUTO_BOOK_TRACK_LIMIT,
     DEFAULT_NOTIFY_LIMIT,
+    DEFAULT_REMINDER_HOURS,
     DEFAULT_TRACK_LIMIT,
 )
 
@@ -78,6 +79,7 @@ class User:
     auto_book_track_limit: int = DEFAULT_AUTO_BOOK_TRACK_LIMIT
     notify_limit: int = DEFAULT_NOTIFY_LIMIT
     track_limit: int = DEFAULT_TRACK_LIMIT
+    reminder_hours: int = DEFAULT_REMINDER_HOURS
 
     @property
     def display_name(self) -> str:
@@ -286,3 +288,4 @@ class AutoBookOrder:
     error: str | None
     created_at: datetime
     updated_at: datetime
+    reminder_sent_at: datetime | None = None

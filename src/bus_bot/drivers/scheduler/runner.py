@@ -6,6 +6,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from bus_bot.config.settings import Settings
+from bus_bot.domain.constants import DEPARTURE_REMINDER_INTERVAL_SECONDS
 
 if TYPE_CHECKING:
     from bus_bot.bootstrap import Container
@@ -43,6 +44,16 @@ class ReminderScheduler:
             coalesce=True,
             misfire_grace_time=3600,
         )
+        self._scheduler.add_job(
+            self._departure_reminders,
+            "interval",
+            seconds=DEPARTURE_REMINDER_INTERVAL_SECONDS,
+            id="departure_reminders",
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=30,
+            next_run_time=now + timedelta(seconds=10),
+        )
         self._scheduler.start()
         logger.info("scheduler.started")
 
@@ -64,3 +75,10 @@ class ReminderScheduler:
         except Exception as error:
             logger.exception("job.notify_failed", error=type(error).__name__)
             await self._container.handle_job_failure("notify", error)
+
+    async def _departure_reminders(self) -> None:
+        try:
+            await self._container.run_departure_reminder_job()
+        except Exception as error:
+            logger.exception("job.departure_reminders_failed", error=type(error).__name__)
+            await self._container.handle_job_failure("departure_reminders", error)

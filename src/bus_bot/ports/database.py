@@ -71,6 +71,14 @@ class UserRepository(Protocol):
         now: datetime,
     ) -> User | None: ...
 
+    async def set_reminder_hours(
+        self,
+        user_id: int,
+        *,
+        hours: int,
+        now: datetime,
+    ) -> User | None: ...
+
     async def count(self) -> int: ...
 
 
@@ -436,6 +444,10 @@ class AutoBookOrderRepository(Protocol):
     async def get_booked_for_track(self, track_id: int) -> AutoBookOrder | None: ...
 
     async def get_by_atlas_order_id(self, user_id: int, atlas_order_id: str) -> AutoBookOrder | None: ...
+
+    async def list_booked_pending_reminders(self, today: date) -> list[tuple[AutoBookOrder, User]]: ...
+
+    async def mark_reminder_sent(self, order_id: int, now: datetime) -> AutoBookOrder | None: ...
 
 
 class Database(Protocol):

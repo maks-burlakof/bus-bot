@@ -515,6 +515,7 @@ async def test_orders_tickets_and_ride_methods() -> None:
             "bus": {"mark": "GAZ", "model": "AR65", "reg": "BB 1234-7", "color": {"name": "Белый"}},
             "from": {"desc": "Шумилино"},
             "to": {"desc": "Минск"},
+            "driver": {"phone": "+375291112233"},
         },
         "tickets": [
             {
@@ -585,6 +586,7 @@ async def test_orders_tickets_and_ride_methods() -> None:
     assert order.currency == "BYN"
     assert order.route_name == "Шумилино — Минск"
     assert order.carrier_name == "ООО Перевозчик"
+    assert order.driver_phone == "+375291112233"
     assert order.bus is not None
     assert (order.bus.mark, order.bus.model, order.bus.reg, order.bus.color) == (
         "GAZ",

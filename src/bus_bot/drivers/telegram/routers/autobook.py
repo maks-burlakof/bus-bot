@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import contextlib
 from html import escape
 from typing import TYPE_CHECKING
 
@@ -11,15 +10,29 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from bus_bot.domain.errors import AtlasAuthError, AtlasError, AutoBookError, InvalidInputError
-from bus_bot.domain.models import AtlasAccount, AtlasAccountStatus, PassengerProfile, User
+from bus_bot.domain.models import (
+    AtlasAccount,
+    AtlasAccountStatus,
+    AutoBookOrder,
+    AutoBookOrderStatus,
+    PassengerProfile,
+    User,
+)
 from bus_bot.domain.phone import normalize_belarus_phone
 from bus_bot.drivers.telegram.callbacks import AtlasCB, AutoBookOrderCB
+from bus_bot.drivers.telegram.formatters import (
+    format_auto_book_cancel_confirmation,
+    format_auto_book_cancelled,
+    format_auto_book_success,
+)
 from bus_bot.drivers.telegram.helpers import (
     ensure_active_callback,
     format_track_list,
 )
 from bus_bot.drivers.telegram.keyboards import (
+    auto_book_cancel_confirm_keyboard,
     auto_book_cancelled_keyboard,
+    auto_book_success_keyboard,
     autobook_cancel_keyboard,
     autobook_code_keyboard,
     autobook_done_keyboard,
@@ -31,7 +44,6 @@ from bus_bot.drivers.telegram.keyboards import (
 )
 from bus_bot.drivers.telegram.screen import (
     Screen,
-    callback_message,
     remember_screen,
     screen_for,
     screen_from_state,
@@ -832,6 +844,27 @@ async def passenger_name_handler(message: Message, state: FSMContext, container:
     )
 
 
+def _auto_book_order_url(container: Container, order: AutoBookOrder) -> str:
+    return f"{container.settings.atlas_base_url.rstrip('/')}/order/{order.atlas_order_id}"
+
+
+async def _show_auto_book_success(
+    callback: CallbackQuery,
+    container: Container,
+    order: AutoBookOrder,
+) -> None:
+    screen = screen_for(callback, container)
+    await screen.show(
+        format_auto_book_success(order),
+        reply_markup=auto_book_success_keyboard(
+            order.id,
+            _auto_book_order_url(container, order),
+            track_id=order.track_id,
+        ),
+        parse_mode="HTML",
+    )
+
+
 @router.callback_query(AutoBookOrderCB.filter())
 async def order_callback(
     callback: CallbackQuery,
@@ -840,7 +873,33 @@ async def order_callback(
 ) -> None:
     if not await ensure_active_callback(callback, container):
         return
-    if callback_data.action != "cancel":
+    action = callback_data.action
+    if action == "cancel":
+        order = await container.get_auto_book_order_by_id(callback_data.order_id, callback.from_user.id)
+        if order is None:
+            await callback.answer(container.catalog.get("autobook_cancel_not_found"), show_alert=True)
+            return
+        if order.status is not AutoBookOrderStatus.BOOKED:
+            await callback.answer(container.catalog.get("autobook_cancel_not_booked"), show_alert=True)
+            return
+        await callback.answer()
+        screen = screen_for(callback, container)
+        await screen.show(
+            format_auto_book_cancel_confirmation(order),
+            reply_markup=auto_book_cancel_confirm_keyboard(order.id),
+            parse_mode="HTML",
+        )
+        return
+    if action == "cancel_no":
+        order = await container.get_auto_book_order_by_id(callback_data.order_id, callback.from_user.id)
+        if order is None:
+            await callback.answer(container.catalog.get("autobook_cancel_not_found"), show_alert=True)
+            return
+        await callback.answer(container.catalog.get("cancel"))
+        if order.status is AutoBookOrderStatus.BOOKED:
+            await _show_auto_book_success(callback, container, order)
+        return
+    if action != "cancel_yes":
         await callback.answer()
         return
     try:
@@ -864,17 +923,13 @@ async def order_callback(
         return
     if outcome.result is CancelAutoBookResult.CANCELLED:
         await callback.answer(container.catalog.get("autobook_cancel_success"))
-        message = callback_message(callback)
-        if message is not None:
-            text = (message.text or "") + container.catalog.get("autobook_cancelled_suffix")
+        if outcome.order is not None:
             screen = screen_for(callback, container)
-            track_id = outcome.order.track_id if outcome.order is not None else None
-            with contextlib.suppress(Exception):
-                await screen.show(
-                    text,
-                    reply_markup=auto_book_cancelled_keyboard(track_id),
-                    parse_mode=None,
-                )
+            await screen.show(
+                format_auto_book_cancelled(outcome.order),
+                reply_markup=auto_book_cancelled_keyboard(outcome.order.track_id),
+                parse_mode="HTML",
+            )
         return
     if outcome.result is CancelAutoBookResult.NOT_FOUND:
         await callback.answer(container.catalog.get("autobook_cancel_not_found"), show_alert=True)

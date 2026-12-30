@@ -5,6 +5,7 @@ from bus_bot.domain.constants import (
     MAX_AUTO_BOOK_TRACK_LIMIT,
     MAX_NOTIFY_LIMIT,
     MAX_TRACK_LIMIT,
+    REMINDER_HOUR_OPTIONS,
 )
 from bus_bot.domain.models import AccessRequestStatus, TelegramProfile, TrackedRide, User, UserRole
 from bus_bot.ports.clock import Clock
@@ -216,6 +217,21 @@ class SetUserLimitsUseCase:
             user_id,
             notify_limit=notify_limit,
             track_limit=track_limit,
+            now=self._clock.now(),
+        )
+
+
+class SetReminderHoursUseCase:
+    def __init__(self, db: Database, clock: Clock) -> None:
+        self._db = db
+        self._clock = clock
+
+    async def __call__(self, user_id: int, hours: int) -> User | None:
+        if hours not in REMINDER_HOUR_OPTIONS:
+            raise ValueError("reminder hours not allowed")
+        return await self._db.users.set_reminder_hours(
+            user_id,
+            hours=hours,
             now=self._clock.now(),
         )
 

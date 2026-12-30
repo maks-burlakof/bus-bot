@@ -16,6 +16,8 @@ async def _run(action: str, settings: Settings) -> None:
     try:
         if action == "track":
             await container.run_track_job()
+        elif action == "departures":
+            await container.run_departure_reminder_job()
         else:
             await container.run_notify_job()
     finally:
@@ -24,7 +26,7 @@ async def _run(action: str, settings: Settings) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run a reminder job once")
-    parser.add_argument("-a", "--action", choices=("track", "notify"), required=True)
+    parser.add_argument("-a", "--action", choices=("track", "notify", "departures"), required=True)
     parser.add_argument("-l", "--log", action=argparse.BooleanOptionalAction, default=False)
     args = parser.parse_args()
     settings = Settings()
