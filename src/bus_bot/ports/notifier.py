@@ -64,6 +64,13 @@ class Notifier(Protocol):
         message_id: int | None = None,
     ) -> DeliveryResult: ...
 
+    async def send_departure_reminder(
+        self,
+        user: User,
+        order: AutoBookOrder,
+        order_url: str,
+    ) -> DeliveryResult: ...
+
     async def send_announcement(self, user: User, text: str) -> DeliveryResult: ...
 
     async def send_feedback_to_admin(self, user: User, text: str) -> DeliveryResult: ...

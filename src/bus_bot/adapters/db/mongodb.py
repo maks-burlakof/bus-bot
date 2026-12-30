@@ -14,6 +14,7 @@ from pymongo.errors import CollectionInvalid, DuplicateKeyError
 from bus_bot.domain.constants import (
     DEFAULT_AUTO_BOOK_TRACK_LIMIT,
     DEFAULT_NOTIFY_LIMIT,
+    DEFAULT_REMINDER_HOURS,
     DEFAULT_TRACK_LIMIT,
 )
 from bus_bot.domain.models import (
@@ -99,6 +100,7 @@ def _user(doc: Document) -> User:
         auto_book_track_limit=int(doc.get("auto_book_track_limit", DEFAULT_AUTO_BOOK_TRACK_LIMIT)),
         notify_limit=int(doc.get("notify_limit", DEFAULT_NOTIFY_LIMIT)),
         track_limit=int(doc.get("track_limit", DEFAULT_TRACK_LIMIT)),
+        reminder_hours=int(doc.get("reminder_hours", DEFAULT_REMINDER_HOURS)),
     )
 
 
@@ -255,6 +257,7 @@ def _auto_book_order(doc: Document) -> AutoBookOrder:
         error=doc.get("error"),
         created_at=_dt(doc["created_at"]),
         updated_at=_dt(doc["updated_at"]),
+        reminder_sent_at=_opt_dt(doc.get("reminder_sent_at")),
     )
 
 
@@ -285,7 +288,11 @@ class MongoDatabase:
         self._announcements = MongoAnnouncementRepository(self._database["announcements"], self)
         self._atlas_accounts = MongoAtlasAccountRepository(self._database["atlas_accounts"])
         self._passenger_profiles = MongoPassengerProfileRepository(self._database["passenger_profiles"])
-        self._auto_book_orders = MongoAutoBookOrderRepository(self._database["auto_book_orders"], self)
+        self._auto_book_orders = MongoAutoBookOrderRepository(
+            self._database["auto_book_orders"],
+            self._users,
+            self,
+        )
 
     @property
     def users(self) -> MongoUserRepository:
@@ -521,6 +528,7 @@ class MongoUserRepository:
             "auto_book_track_limit": DEFAULT_AUTO_BOOK_TRACK_LIMIT,
             "notify_limit": DEFAULT_NOTIFY_LIMIT,
             "track_limit": DEFAULT_TRACK_LIMIT,
+            "reminder_hours": DEFAULT_REMINDER_HOURS,
         }
         stored = await self.collection.find_one_and_update(
             {"_id": profile.user_id},
@@ -601,6 +609,20 @@ class MongoUserRepository:
                     "updated_at": now,
                 }
             },
+            return_document=ReturnDocument.AFTER,
+        )
+        return _user(document) if document else None
+
+    async def set_reminder_hours(
+        self,
+        user_id: int,
+        *,
+        hours: int,
+        now: datetime,
+    ) -> User | None:
+        document = await self.collection.find_one_and_update(
+            {"_id": user_id},
+            {"$set": {"reminder_hours": hours, "updated_at": now}},
             return_document=ReturnDocument.AFTER,
         )
         return _user(document) if document else None
@@ -1576,8 +1598,14 @@ class MongoPassengerProfileRepository:
 
 
 class MongoAutoBookOrderRepository:
-    def __init__(self, collection: Collection, db: MongoDatabase) -> None:
+    def __init__(
+        self,
+        collection: Collection,
+        users: MongoUserRepository,
+        db: MongoDatabase,
+    ) -> None:
         self.collection = collection
+        self._users = users
         self._db = db
 
     async def create(
@@ -1621,6 +1649,7 @@ class MongoAutoBookOrderRepository:
                 "error": error,
                 "created_at": now,
                 "updated_at": now,
+                "reminder_sent_at": None,
             }
         )
         return AutoBookOrder(
@@ -1642,6 +1671,7 @@ class MongoAutoBookOrderRepository:
             error=error,
             created_at=now,
             updated_at=now,
+            reminder_sent_at=None,
         )
 
     async def get(self, order_id: int) -> AutoBookOrder | None:
@@ -1678,5 +1708,31 @@ class MongoAutoBookOrderRepository:
         document = await self.collection.find_one(
             {"user_id": user_id, "atlas_order_id": atlas_order_id},
             sort=[("_id", -1)],
+        )
+        return _auto_book_order(document) if document else None
+
+    async def list_booked_pending_reminders(self, today: date) -> list[tuple[AutoBookOrder, User]]:
+        cursor = self.collection.find(
+            {
+                "status": AutoBookOrderStatus.BOOKED.value,
+                "reminder_sent_at": None,
+                "travel_date": {"$gte": today.isoformat()},
+                "departure_time": {"$ne": None},
+            }
+        ).sort([("travel_date", 1), ("departure_time", 1), ("_id", 1)])
+        orders = [_auto_book_order(document) async for document in cursor]
+        users = await self._users.get_many({order.user_id for order in orders})
+        result: list[tuple[AutoBookOrder, User]] = []
+        for order in orders:
+            user = users.get(order.user_id)
+            if user is not None and user.is_active:
+                result.append((order, user))
+        return result
+
+    async def mark_reminder_sent(self, order_id: int, now: datetime) -> AutoBookOrder | None:
+        document = await self.collection.find_one_and_update(
+            {"_id": order_id, "reminder_sent_at": None},
+            {"$set": {"reminder_sent_at": now, "updated_at": now}},
+            return_document=ReturnDocument.AFTER,
         )
         return _auto_book_order(document) if document else None

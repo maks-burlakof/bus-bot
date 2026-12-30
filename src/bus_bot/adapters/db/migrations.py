@@ -12,7 +12,7 @@ import aiosqlite
 
 logger = logging.getLogger(__name__)
 
-LATEST_VERSION = 8
+LATEST_VERSION = 9
 _NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
 
 _SCHEMA_STATEMENTS: tuple[str, ...] = (
@@ -30,6 +30,7 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
         auto_book_track_limit INTEGER NOT NULL DEFAULT 10 CHECK (auto_book_track_limit >= 0),
         notify_limit INTEGER NOT NULL DEFAULT 50 CHECK (notify_limit >= 0),
         track_limit INTEGER NOT NULL DEFAULT 10 CHECK (track_limit >= 0),
+        reminder_hours INTEGER NOT NULL DEFAULT 3 CHECK (reminder_hours BETWEEN 1 AND 24),
         timezone TEXT NOT NULL DEFAULT 'Europe/Minsk',
         created_at TEXT NOT NULL DEFAULT ({_NOW}),
         updated_at TEXT NOT NULL DEFAULT ({_NOW}),
@@ -223,12 +224,15 @@ _ATLAS_SCHEMA_STATEMENTS: tuple[str, ...] = (
         ticket_number TEXT,
         error TEXT,
         created_at TEXT NOT NULL DEFAULT ({_NOW}),
-        updated_at TEXT NOT NULL DEFAULT ({_NOW})
+        updated_at TEXT NOT NULL DEFAULT ({_NOW}),
+        reminder_sent_at TEXT
     ) STRICT
     """,
     "CREATE INDEX IF NOT EXISTS idx_auto_book_orders_user ON auto_book_orders(user_id, created_at)",
     "CREATE INDEX IF NOT EXISTS idx_auto_book_orders_track ON auto_book_orders(track_id)",
     "CREATE UNIQUE INDEX IF NOT EXISTS uq_auto_book_order ON auto_book_orders(atlas_order_id)",
+    "CREATE INDEX IF NOT EXISTS idx_auto_book_reminder "
+    "ON auto_book_orders(status, reminder_sent_at, travel_date) WHERE reminder_sent_at IS NULL",
 )
 
 
@@ -687,6 +691,35 @@ async def run_migrations(path: Path, timezone_name: str = "Europe/Minsk") -> Mig
                 await connection.rollback()
                 raise
             report.applied.append(8)
+
+        if current < 9:
+            await connection.execute("BEGIN IMMEDIATE")
+            try:
+                now = datetime.now(UTC)
+                if not await _column_exists(connection, "users", "reminder_hours"):
+                    await connection.execute(
+                        "ALTER TABLE users ADD COLUMN reminder_hours INTEGER NOT NULL DEFAULT 3 "
+                        "CHECK (reminder_hours BETWEEN 1 AND 24)"
+                    )
+                if await _table_exists(connection, "auto_book_orders") and not await _column_exists(
+                    connection, "auto_book_orders", "reminder_sent_at"
+                ):
+                    await connection.execute("ALTER TABLE auto_book_orders ADD COLUMN reminder_sent_at TEXT")
+                if await _table_exists(connection, "auto_book_orders"):
+                    await connection.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_auto_book_reminder "
+                        "ON auto_book_orders(status, reminder_sent_at, travel_date) "
+                        "WHERE reminder_sent_at IS NULL"
+                    )
+                await connection.execute(
+                    "INSERT INTO schema_migrations (version, name, applied_at) VALUES (9, ?, ?)",
+                    ("departure_reminders", _iso(now)),
+                )
+                await connection.commit()
+            except BaseException:
+                await connection.rollback()
+                raise
+            report.applied.append(9)
 
         await connection.execute(f"PRAGMA user_version = {LATEST_VERSION}")
     finally:

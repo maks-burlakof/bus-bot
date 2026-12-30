@@ -10,6 +10,7 @@ from bus_bot.drivers.telegram.formatters import (
     format_auto_book_failure,
     format_auto_book_progress,
     format_auto_book_success,
+    format_departure_reminder,
     format_notify_notification,
     format_track_notification,
 )
@@ -18,6 +19,7 @@ from bus_bot.drivers.telegram.keyboards import (
     auto_book_disabled_keyboard,
     auto_book_success_keyboard,
     buy_ticket_reminder_keyboard,
+    departure_reminder_keyboard,
 )
 from bus_bot.drivers.telegram.texts import MessageCatalog
 from bus_bot.ports.notifier import DeliveryResult
@@ -190,6 +192,19 @@ class AiogramNotifier:
             message_id=message_id,
             parse_mode="HTML",
             reply_markup=auto_book_success_keyboard(order.id, order_url, track_id=order.track_id),
+        )
+
+    async def send_departure_reminder(
+        self,
+        user: User,
+        order: AutoBookOrder,
+        order_url: str,
+    ) -> DeliveryResult:
+        return await self._send(
+            user.chat_id,
+            format_departure_reminder(order),
+            parse_mode="HTML",
+            reply_markup=departure_reminder_keyboard(order_url),
         )
 
     async def send_announcement(self, user: User, text: str) -> DeliveryResult:

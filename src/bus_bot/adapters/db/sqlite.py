@@ -11,6 +11,7 @@ import aiosqlite
 from bus_bot.domain.constants import (
     DEFAULT_AUTO_BOOK_TRACK_LIMIT,
     DEFAULT_NOTIFY_LIMIT,
+    DEFAULT_REMINDER_HOURS,
     DEFAULT_TRACK_LIMIT,
 )
 from bus_bot.domain.models import (
@@ -42,7 +43,7 @@ from bus_bot.domain.models import (
 _USER_COLUMNS = (
     "user_id, chat_id, username, first_name, last_name, language_code, "
     "is_active, role, timezone, created_at, updated_at, last_seen_at, "
-    "auto_book_enabled, auto_book_track_limit, notify_limit, track_limit"
+    "auto_book_enabled, auto_book_track_limit, notify_limit, track_limit, reminder_hours"
 )
 _NOTIFY_COLUMNS = "id, user_id, travel_date, status, created_at, notified_at"
 _TRACK_COLUMNS = (
@@ -59,7 +60,7 @@ _ATLAS_ACCOUNT_COLUMNS = "user_id, phone, atlas_user_id, status, created_at, upd
 _AUTO_BOOK_ORDER_COLUMNS = (
     "id, user_id, track_id, atlas_order_id, ride_id, status, city_from, city_to, "
     "travel_date, departure_time, passenger_name, pickup_stop, discharge_stop, "
-    "price, ticket_number, error, created_at, updated_at"
+    "price, ticket_number, error, created_at, updated_at, reminder_sent_at"
 )
 
 
@@ -279,6 +280,7 @@ def _user_from_row(row: aiosqlite.Row) -> User:
         auto_book_track_limit=int(row["auto_book_track_limit"]),
         notify_limit=int(row["notify_limit"]),
         track_limit=int(row["track_limit"]),
+        reminder_hours=int(row["reminder_hours"]),
     )
 
 
@@ -300,6 +302,7 @@ def _user_from_prefixed(row: aiosqlite.Row, prefix: str) -> User:
         auto_book_track_limit=int(row[f"{prefix}auto_book_track_limit"]),
         notify_limit=int(row[f"{prefix}notify_limit"]),
         track_limit=int(row[f"{prefix}track_limit"]),
+        reminder_hours=int(row[f"{prefix}reminder_hours"]),
     )
 
 
@@ -461,8 +464,8 @@ class SqliteUserRepository:
         await self._db.execute(
             "INSERT INTO users (user_id, chat_id, username, first_name, last_name, language_code, "
             "is_active, role, timezone, created_at, updated_at, last_seen_at, "
-            "auto_book_track_limit, notify_limit, track_limit) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id) DO NOTHING",
+            "auto_book_track_limit, notify_limit, track_limit, reminder_hours) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id) DO NOTHING",
             (
                 profile.user_id,
                 profile.chat_id,
@@ -479,6 +482,7 @@ class SqliteUserRepository:
                 DEFAULT_AUTO_BOOK_TRACK_LIMIT,
                 DEFAULT_NOTIFY_LIMIT,
                 DEFAULT_TRACK_LIMIT,
+                DEFAULT_REMINDER_HOURS,
             ),
         )
         user = await self.get(profile.user_id)
@@ -541,6 +545,19 @@ class SqliteUserRepository:
         await self._db.execute(
             "UPDATE users SET notify_limit = ?, track_limit = ?, updated_at = ? WHERE user_id = ?",
             (notify_limit, track_limit, _iso(now), user_id),
+        )
+        return await self.get(user_id)
+
+    async def set_reminder_hours(
+        self,
+        user_id: int,
+        *,
+        hours: int,
+        now: datetime,
+    ) -> User | None:
+        await self._db.execute(
+            "UPDATE users SET reminder_hours = ?, updated_at = ? WHERE user_id = ?",
+            (hours, _iso(now), user_id),
         )
         return await self.get(user_id)
 
@@ -796,7 +813,8 @@ class SqliteNotifyRepository:
             "u.last_seen_at AS u_last_seen_at, "
             "u.auto_book_enabled AS u_auto_book_enabled, "
             "u.auto_book_track_limit AS u_auto_book_track_limit, "
-            "u.notify_limit AS u_notify_limit, u.track_limit AS u_track_limit "
+            "u.notify_limit AS u_notify_limit, u.track_limit AS u_track_limit, "
+            "u.reminder_hours AS u_reminder_hours "
             "FROM notify_subscriptions n JOIN users u ON u.user_id = n.user_id "
             "WHERE n.status = 'active' AND n.travel_date <= ? AND u.is_active = 1 "
             "ORDER BY n.travel_date, n.id",
@@ -853,7 +871,8 @@ class SqliteTrackRepository:
             "u.last_seen_at AS u_last_seen_at, "
             "u.auto_book_enabled AS u_auto_book_enabled, "
             "u.auto_book_track_limit AS u_auto_book_track_limit, "
-            "u.notify_limit AS u_notify_limit, u.track_limit AS u_track_limit "
+            "u.notify_limit AS u_notify_limit, u.track_limit AS u_track_limit, "
+            "u.reminder_hours AS u_reminder_hours "
             "FROM tracked_rides t JOIN users u ON u.user_id = t.user_id "
             "WHERE t.status = 'active' AND u.is_active = 1 "
             "ORDER BY t.travel_date, t.departure_time, t.id"
@@ -1407,6 +1426,31 @@ def _auto_book_order_from_row(row: aiosqlite.Row) -> AutoBookOrder:
         error=row["error"],
         created_at=_dt(row["created_at"]),
         updated_at=_dt(row["updated_at"]),
+        reminder_sent_at=_dt(row["reminder_sent_at"]) if row["reminder_sent_at"] else None,
+    )
+
+
+def _auto_book_order_from_prefixed(row: aiosqlite.Row, prefix: str) -> AutoBookOrder:
+    return AutoBookOrder(
+        id=int(row[f"{prefix}id"]),
+        user_id=int(row[f"{prefix}user_id"]),
+        track_id=int(row[f"{prefix}track_id"]) if row[f"{prefix}track_id"] is not None else None,
+        atlas_order_id=str(row[f"{prefix}atlas_order_id"]),
+        ride_id=str(row[f"{prefix}ride_id"]),
+        status=AutoBookOrderStatus(row[f"{prefix}status"]),
+        city_from=str(row[f"{prefix}city_from"]),
+        city_to=str(row[f"{prefix}city_to"]),
+        travel_date=_date(row[f"{prefix}travel_date"]) if row[f"{prefix}travel_date"] else None,
+        departure_time=_time(row[f"{prefix}departure_time"]) if row[f"{prefix}departure_time"] else None,
+        passenger_name=str(row[f"{prefix}passenger_name"]),
+        pickup_stop=str(row[f"{prefix}pickup_stop"]),
+        discharge_stop=str(row[f"{prefix}discharge_stop"]),
+        price=int(row[f"{prefix}price"]),
+        ticket_number=row[f"{prefix}ticket_number"],
+        error=row[f"{prefix}error"],
+        created_at=_dt(row[f"{prefix}created_at"]),
+        updated_at=_dt(row[f"{prefix}updated_at"]),
+        reminder_sent_at=_dt(row[f"{prefix}reminder_sent_at"]) if row[f"{prefix}reminder_sent_at"] else None,
     )
 
 
@@ -1615,3 +1659,40 @@ class SqliteAutoBookOrderRepository:
             (user_id, atlas_order_id),
         )
         return _auto_book_order_from_row(row) if row else None
+
+    async def list_booked_pending_reminders(self, today: date) -> list[tuple[AutoBookOrder, User]]:
+        rows = await self._db.fetch_all(
+            "SELECT "
+            "o.id AS o_id, o.user_id AS o_user_id, o.track_id AS o_track_id, "
+            "o.atlas_order_id AS o_atlas_order_id, o.ride_id AS o_ride_id, o.status AS o_status, "
+            "o.city_from AS o_city_from, o.city_to AS o_city_to, o.travel_date AS o_travel_date, "
+            "o.departure_time AS o_departure_time, o.passenger_name AS o_passenger_name, "
+            "o.pickup_stop AS o_pickup_stop, o.discharge_stop AS o_discharge_stop, o.price AS o_price, "
+            "o.ticket_number AS o_ticket_number, o.error AS o_error, o.created_at AS o_created_at, "
+            "o.updated_at AS o_updated_at, o.reminder_sent_at AS o_reminder_sent_at, "
+            "u.user_id AS u_user_id, u.chat_id AS u_chat_id, u.username AS u_username, "
+            "u.first_name AS u_first_name, u.last_name AS u_last_name, "
+            "u.language_code AS u_language_code, u.is_active AS u_is_active, u.role AS u_role, "
+            "u.timezone AS u_timezone, u.created_at AS u_created_at, u.updated_at AS u_updated_at, "
+            "u.last_seen_at AS u_last_seen_at, "
+            "u.auto_book_enabled AS u_auto_book_enabled, "
+            "u.auto_book_track_limit AS u_auto_book_track_limit, "
+            "u.notify_limit AS u_notify_limit, u.track_limit AS u_track_limit, "
+            "u.reminder_hours AS u_reminder_hours "
+            "FROM auto_book_orders o JOIN users u ON u.user_id = o.user_id "
+            "WHERE o.status = 'booked' AND o.reminder_sent_at IS NULL "
+            "AND o.travel_date IS NOT NULL AND o.departure_time IS NOT NULL "
+            "AND o.travel_date >= ? AND u.is_active = 1 "
+            "ORDER BY o.travel_date, o.departure_time, o.id",
+            (today.isoformat(),),
+        )
+        return [(_auto_book_order_from_prefixed(row, "o_"), _user_from_prefixed(row, "u_")) for row in rows]
+
+    async def mark_reminder_sent(self, order_id: int, now: datetime) -> AutoBookOrder | None:
+        stamp = _iso(now)
+        await self._db.execute(
+            "UPDATE auto_book_orders SET reminder_sent_at = ?, updated_at = ? "
+            "WHERE id = ? AND reminder_sent_at IS NULL",
+            (stamp, stamp, order_id),
+        )
+        return await self.get(order_id)

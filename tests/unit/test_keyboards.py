@@ -20,12 +20,14 @@ from bus_bot.drivers.telegram.callbacks import (
     AccessMenuCB,
     AdminCB,
     AdminUserCB,
+    AutoBookOrderCB,
     CalendarCB,
     CityCB,
     ConfirmCB,
     LogsCB,
     MenuCB,
     NotifyCB,
+    SettingsCB,
     TimeCB,
     TrackCB,
 )
@@ -45,6 +47,7 @@ from bus_bot.drivers.telegram.keyboards import (
     access_requests_keyboard,
     admin_keyboard,
     admin_user_keyboard,
+    auto_book_cancel_confirm_keyboard,
     auto_book_cancelled_keyboard,
     auto_book_disabled_keyboard,
     auto_book_success_keyboard,
@@ -57,6 +60,7 @@ from bus_bot.drivers.telegram.keyboards import (
     code_cancel_keyboard,
     confirm_keyboard,
     db_keyboard,
+    departure_reminder_keyboard,
     departure_time_keyboard,
     favorites_keyboard,
     invites_keyboard,
@@ -65,8 +69,10 @@ from bus_bot.drivers.telegram.keyboards import (
     months_keyboard,
     more_keyboard,
     notify_keyboard,
+    reminder_hours_keyboard,
     restart_confirm_keyboard,
     search_results_keyboard,
+    settings_keyboard,
     system_keyboard,
     track_keyboard,
     track_test_keyboard,
@@ -188,6 +194,43 @@ def test_main_keyboards() -> None:
         ["⚙️ Ещё"],
         ["🛠 Админ"],
     ]
+
+
+def test_settings_and_reminder_keyboards() -> None:
+    more = more_keyboard()
+    settings_callback = SettingsCB.unpack(more.inline_keyboard[0][0].callback_data or "")
+    assert settings_callback.action == "open"
+
+    settings = settings_keyboard()
+    buttons = [button.text for row in settings.inline_keyboard for button in row]
+    assert buttons == ["⏰ Напоминание перед выездом", "← Назад"]
+    reminder_callback = SettingsCB.unpack(settings.inline_keyboard[0][0].callback_data or "")
+    assert reminder_callback.action == "reminder"
+
+    hours_keyboard = reminder_hours_keyboard(3)
+    hour_buttons = [button for row in hours_keyboard.inline_keyboard for button in row]
+    labels = [button.text for button in hour_buttons]
+    assert labels == ["1 час", "✅ 3 часа", "6 часов", "12 часов", "24 часа", "← Назад"]
+    option_callbacks = [
+        SettingsCB.unpack(button.callback_data or "")
+        for button in hour_buttons
+        if button.callback_data and button.text != "← Назад"
+    ]
+    assert [callback.value for callback in option_callbacks] == [1, 3, 6, 12, 24]
+    assert all(callback.action == "reminder_set" for callback in option_callbacks)
+
+    confirm = auto_book_cancel_confirm_keyboard(7)
+    confirm_buttons = [button for row in confirm.inline_keyboard for button in row]
+    assert [button.text for button in confirm_buttons] == ["✅ Да, отменить", "❌ Нет, оставить"]
+    confirm_callbacks = [AutoBookOrderCB.unpack(button.callback_data or "") for button in confirm_buttons]
+    assert [(item.action, item.order_id) for item in confirm_callbacks] == [
+        ("cancel_yes", 7),
+        ("cancel_no", 7),
+    ]
+
+    reminder = departure_reminder_keyboard("https://example.com/order/1")
+    assert reminder.inline_keyboard[0][0].text == "🚌 Открыть заказ"
+    assert reminder.inline_keyboard[0][0].url == "https://example.com/order/1"
 
 
 def test_calendar_keyboards() -> None:
@@ -340,7 +383,7 @@ def test_access_keyboards() -> None:
 def test_admin_keyboards() -> None:
     more = more_keyboard()
     more_buttons = [button.text for row in more.inline_keyboard for button in row]
-    assert more_buttons == ["📂 О проекте", "📡 Обратная связь", "← Назад"]
+    assert more_buttons == ["⚙️ Настройки", "📂 О проекте", "📡 Обратная связь", "← Назад"]
     admin_buttons = [button.text for row in admin_keyboard().inline_keyboard for button in row]
     assert "👥 Пользователи" in admin_buttons
     assert "🤖 Автобронирование" not in admin_buttons
@@ -508,3 +551,6 @@ def test_callback_data_roundtrip() -> None:
     assert ConfirmCB.unpack(ConfirmCB(flow="exit", action="yes").pack()).action == "yes"
     logs = LogsCB(action="filter", level="warning", page=2)
     assert LogsCB.unpack(logs.pack()) == logs
+    settings = SettingsCB(action="reminder_set", value=12)
+    assert SettingsCB.unpack(settings.pack()) == settings
+    assert SettingsCB.unpack(SettingsCB(action="open").pack()).value == 0

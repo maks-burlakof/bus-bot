@@ -142,22 +142,72 @@ def format_track_notification(
     return text
 
 
-def format_auto_book_success(order: AutoBookOrder) -> str:
+def _order_when(order: AutoBookOrder) -> str:
     travel_date = format_date_long(order.travel_date) if order.travel_date else ""
     departure_time = order.departure_time.strftime("%H:%M") if order.departure_time else ""
+    when = f"📆 {escape(travel_date)}"
+    if departure_time:
+        when += f" в {departure_time}"
+    return when
+
+
+def format_auto_book_success(order: AutoBookOrder) -> str:
     lines = [
         "✅ <b>Билет забронирован автоматически!</b>",
         f"🚌 {escape(order.city_from)} → {escape(order.city_to)}",
-        f"📆 {escape(travel_date)} в {departure_time}",
+        _order_when(order),
         f"📍 Отправление: {escape(order.pickup_stop)}",
         f"🏁 Прибытие: {escape(order.discharge_stop)}",
         f"👤 Пассажир: {escape(order.passenger_name)}",
         f"💰 Оплата: наличными водителю, {order.price} BYN",
     ]
-    if order.ticket_number:
-        lines.append(f"🎫 Билет: <code>{escape(order.ticket_number)}</code>")
-    lines.append(f"🔖 Заказ: <code>{escape(order.atlas_order_id)}</code>")
     return "\n".join(lines)
+
+
+def format_auto_book_cancel_confirmation(order: AutoBookOrder) -> str:
+    return "\n".join(
+        [
+            "❓ <b>Отменить бронь?</b>",
+            "",
+            f"🚌 {escape(order.city_from)} → {escape(order.city_to)}",
+            _order_when(order),
+            f"📍 Отправление: {escape(order.pickup_stop)}",
+            f"🏁 Прибытие: {escape(order.discharge_stop)}",
+            f"👤 Пассажир: {escape(order.passenger_name)}",
+            "",
+            "Бронь будет отменена. Точно хочешь её отменить?",
+        ]
+    )
+
+
+def format_auto_book_cancelled(order: AutoBookOrder) -> str:
+    return "\n".join(
+        [
+            "❌ <b>Бронь отменена.</b>",
+            f"🚌 {escape(order.city_from)} → {escape(order.city_to)}",
+            _order_when(order),
+        ]
+    )
+
+
+def format_departure_reminder(order: AutoBookOrder) -> str:
+    return "\n".join(
+        [
+            "⏰ <b>Напоминание о поездке</b>",
+            f"🚌 {escape(order.city_from)} → {escape(order.city_to)}",
+            _order_when(order),
+            f"📍 Отправление: {escape(order.pickup_stop)}",
+            f"🏁 Прибытие: {escape(order.discharge_stop)}",
+            f"👤 Пассажир: {escape(order.passenger_name)}",
+            f"💰 Оплата: наличными водителю, {order.price} BYN",
+            "",
+            "Не забудь про поездку!",
+        ]
+    )
+
+
+def format_reminder_hours(hours: int) -> str:
+    return f"{hours} {plural(hours, 'час,часа,часов')}"
 
 
 def format_auto_book_failure(track: TrackedRide, error: str) -> str:
@@ -286,11 +336,6 @@ def format_tickets_list(orders: Sequence[AtlasOrder], *, kind: str) -> str:
         if when:
             lines.append(f"📆 {when}")
         lines.append(f"{format_atlas_order_status(order.status)} · {order.price} {escape(order.currency)}")
-        numbers = ", ".join(
-            escape(ticket.number or ticket.id) for ticket in order.tickets if ticket.number or ticket.id
-        )
-        if numbers:
-            lines.append(f"🎫 {numbers}")
         blocks.append("\n".join(lines))
     return "\n\n".join(blocks)
 
@@ -318,6 +363,8 @@ def format_atlas_order_card(order: AtlasOrder) -> str:
     bus = _format_bus(order.bus)
     if bus:
         lines.append(f"🚐 Автобус: {escape(bus)}")
+    if order.driver_phone:
+        lines.append(f"📞 Водитель: {escape(order.driver_phone)}")
     if order.tickets:
         lines.append("")
         lines.append("<b>Билеты:</b>")
@@ -330,16 +377,11 @@ def format_atlas_order_card(order: AtlasOrder) -> str:
             if ticket.ticket_type:
                 parts.append(escape(ticket.ticket_type))
             line = "👤 " + (" · ".join(parts) if parts else "Билет")
-            if ticket.number:
-                line += f"\n🎫 <code>{escape(ticket.number)}</code>"
             if ticket.status and ticket.status != order.status:
                 line += f" · {format_atlas_order_status(ticket.status)}"
             if ticket.price:
                 line += f" · {ticket.price} {escape(order.currency)}"
             lines.append(line)
-    if order.order_id:
-        lines.append("")
-        lines.append(f"🔖 Заказ: <code>{escape(order.order_id)}</code>")
     return "\n".join(lines)
 
 
@@ -356,10 +398,8 @@ def format_refund_confirmation(
     when = _format_order_datetime(order.departure)
     if when:
         lines.append(f"📆 {when}")
-    if ticket is not None:
-        details = [part for part in (ticket.passenger_name, ticket.number or ticket.id) if part]
-        if details:
-            lines.append(f"🎫 {escape(' · '.join(details))}")
+    if ticket is not None and ticket.passenger_name:
+        lines.append(f"🎫 {escape(ticket.passenger_name)}")
     if quote.available and quote.amounts:
         total = sum(amount.price for amount in quote.amounts)
         methods = ", ".join(dict.fromkeys(payment_method_label(amount.payment_type) for amount in quote.amounts))

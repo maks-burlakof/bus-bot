@@ -664,6 +664,44 @@ class AtlasApiClient:
         return value if isinstance(value, dict) else {}
 
     @classmethod
+    def _as_phone(cls, value: Any) -> str | None:
+        if isinstance(value, str):
+            text = value.strip()
+            if text and any(char.isdigit() for char in text):
+                return text
+            return None
+        if isinstance(value, dict):
+            for key in ("phone", "phoneNumber", "phone_number", "mobile", "number"):
+                phone = cls._as_phone(value.get(key))
+                if phone is not None:
+                    return phone
+            return None
+        if isinstance(value, list):
+            for item in value:
+                phone = cls._as_phone(item)
+                if phone is not None:
+                    return phone
+        return None
+
+    @classmethod
+    def _parse_driver_phone(cls, payload: dict[str, Any], trip: dict[str, Any]) -> str | None:
+        keys = (
+            "driverPhone",
+            "driver_phone",
+            "driverPhoneNumber",
+            "driver_phone_number",
+            "driver",
+        )
+        for container in (payload, trip):
+            for key in keys:
+                if key not in container:
+                    continue
+                phone = cls._as_phone(container.get(key))
+                if phone is not None:
+                    return phone
+        return None
+
+    @classmethod
     def _parse_order(cls, payload: dict[str, Any]) -> AtlasOrder:
         pickup_raw = cls._as_dict(payload.get("pickupStop"))
         discharge_raw = cls._as_dict(payload.get("dischargeStop"))
@@ -720,6 +758,7 @@ class AtlasApiClient:
             carrier_name=str(carrier_raw.get("name") or trip.get("carrier") or ""),
             bus=cls._parse_bus(trip.get("bus")),
             created_at=cls._parse_datetime(payload.get("createdAt")),
+            driver_phone=cls._parse_driver_phone(payload, trip),
         )
 
     @classmethod

@@ -32,6 +32,7 @@ from bus_bot.drivers.telegram.callbacks import (
     LogsCB,
     MenuCB,
     NotifyCB,
+    SettingsCB,
     TicketsListCB,
     TicketsOrderCB,
     TicketsTicketCB,
@@ -44,6 +45,7 @@ from bus_bot.drivers.telegram.formatters import (
     format_date_short,
     format_free_seats,
     format_order_button_label,
+    format_reminder_hours,
 )
 from bus_bot.ports.atlas import AtlasOrder, SavedPassenger
 from bus_bot.use_cases.users import AdminUserSummary
@@ -496,10 +498,41 @@ def favorites_keyboard(favorites: list[FavoriteRoute]) -> InlineKeyboardMarkup:
 
 def more_keyboard() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
+    builder.button(text="⚙️ Настройки", callback_data=SettingsCB(action="open"))
     builder.button(text="📂 О проекте", callback_data=MenuCB(action="description"))
     builder.button(text="📡 Обратная связь", callback_data=MenuCB(action="feedback"))
     builder.button(text="← Назад", callback_data=MenuCB(action="menu"))
-    builder.adjust(2, 1)
+    builder.adjust(1, 2, 1)
+    return builder.as_markup()
+
+
+def settings_keyboard() -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(text="⏰ Напоминание перед выездом", callback_data=SettingsCB(action="reminder"))
+    builder.button(text="← Назад", callback_data=MenuCB(action="more"))
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def reminder_hours_keyboard(current: int) -> InlineKeyboardMarkup:
+    from bus_bot.domain.constants import REMINDER_HOUR_OPTIONS
+
+    builder = InlineKeyboardBuilder()
+    for hours in REMINDER_HOUR_OPTIONS:
+        label = format_reminder_hours(hours)
+        if hours == current:
+            label = f"✅ {label}"
+        builder.button(
+            text=label,
+            callback_data=SettingsCB(action="reminder_set", value=hours),
+        )
+    builder.row(
+        InlineKeyboardButton(
+            text="← Назад",
+            callback_data=SettingsCB(action="open").pack(),
+        )
+    )
+    builder.adjust(2, 2, 1, 1)
     return builder.as_markup()
 
 
@@ -638,6 +671,27 @@ def auto_book_success_keyboard(
     )
     if track_id is not None:
         builder.row(reactivate_track_button(track_id))
+    return builder.as_markup()
+
+
+def auto_book_cancel_confirm_keyboard(order_id: int) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(
+            text="✅ Да, отменить",
+            callback_data=AutoBookOrderCB(action="cancel_yes", order_id=order_id).pack(),
+        ),
+        InlineKeyboardButton(
+            text="❌ Нет, оставить",
+            callback_data=AutoBookOrderCB(action="cancel_no", order_id=order_id).pack(),
+        ),
+    )
+    return builder.as_markup()
+
+
+def departure_reminder_keyboard(order_url: str) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.row(InlineKeyboardButton(text="🚌 Открыть заказ", url=order_url))
     return builder.as_markup()
 
 

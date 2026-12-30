@@ -125,6 +125,7 @@ class AtlasOrder:
     carrier_name: str
     bus: AtlasBus | None
     created_at: datetime | None
+    driver_phone: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
