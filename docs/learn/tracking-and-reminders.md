@@ -152,9 +152,11 @@ selects **Auto-book orders** with status `booked`, no `reminder_sent_at`, and a
 departure in the future whose reminder time (`departure - reminder_hours`) has
 arrived. It sends a message with the route, departure date and time, pickup and
 discharge stops, passenger, and cash payment line, then stores `reminder_sent_at`
-when Telegram accepts the message. A failed delivery is retried on the next run
-while the departure is still ahead. Cancelled orders, departed orders, inactive
-users, and orders whose reminder was already sent are skipped.
+when Telegram accepts the message. Recording the reminder is one-time: an order
+whose `reminder_sent_at` is already set is left unchanged, and a repeated attempt
+records nothing. A failed delivery is retried on the next run while the
+departure is still ahead. Cancelled orders, departed orders, inactive users, and
+orders whose reminder was already sent are skipped.
 
 The message does not show ticket numbers, order ids, or other system
 identifiers. Departure times use the application

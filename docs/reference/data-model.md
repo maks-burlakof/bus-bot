@@ -106,8 +106,9 @@ with timestamps. Learn:
 Booked orders: `user_id`, nullable `track_id`, unique `atlas_order_id`,
 `ride_id`, `status` (`booked`, `cancelled`, `failed`), route and travel fields,
 `passenger_name`, pickup and discharge stop names, `price`, `ticket_number`,
-`error`, timestamps, and `reminder_sent_at` (nullable; set when the departure
-reminder is delivered). A partial index on `(status, reminder_sent_at,
-travel_date)` finds pending reminders. Learn:
+`error`, timestamps, and `reminder_sent_at` (nullable; set once when the
+departure reminder is delivered; later attempts do not overwrite it). A partial
+index on `(status, reminder_sent_at, travel_date)` finds pending reminders.
+Learn:
 [Auto-book order](../auto-book.md#auto-book-order) and
 [Departure reminder](../learn/tracking-and-reminders.md#departure-reminder).

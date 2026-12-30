@@ -216,27 +216,43 @@ class TrackRepository(Protocol):
         track_id: int,
         status: TrackStatus,
         now: datetime,
-    ) -> TrackedRide | None: ...
+    ) -> TrackedRide | None:
+        """Move an active **Tracked ride** to ``status``.
+
+        Stamps ``updated_at`` and, for ``found`` and ``booked``, ``found_at``.
+        Returns ``None`` when the track is missing or not active.
+        """
+        ...
 
     async def reactivate(
         self,
         track_id: int,
         user_id: int,
         now: datetime,
-    ) -> TrackedRide | None: ...
+    ) -> TrackedRide | None:
+        """Return a ``found``, ``booked``, or ``cancelled`` **Tracked ride** to ``active``.
+
+        Resets the check counter, clears ``found_at``, and schedules the next
+        check at ``now``. Returns ``None`` when the guard does not match.
+        """
+        ...
 
     async def schedule_retry(
         self,
         track_id: int,
         retry_at: datetime,
         now: datetime,
-    ) -> TrackedRide | None: ...
+    ) -> TrackedRide | None:
+        """Pause an ``active`` or ``found`` **Tracked ride** until ``retry_at``."""
+        ...
 
     async def disable_auto_book_for_departure(
         self,
         track_id: int,
         now: datetime,
-    ) -> TrackedRide | None: ...
+    ) -> TrackedRide | None:
+        """Apply the one-time auto-book cutoff to an active **Tracked ride**."""
+        ...
 
     async def delete(self, track_id: int) -> bool: ...
 
@@ -245,7 +261,9 @@ class TrackRepository(Protocol):
         user_id: int,
         today: date,
         max_history: int,
-    ) -> list[TrackedRide]: ...
+    ) -> list[TrackedRide]:
+        """Delete stale and duplicate inactive **Tracked rides** and return the kept history."""
+        ...
 
     async def list_recent_inactive(
         self,
@@ -445,9 +463,20 @@ class AutoBookOrderRepository(Protocol):
 
     async def get_by_atlas_order_id(self, user_id: int, atlas_order_id: str) -> AutoBookOrder | None: ...
 
-    async def list_booked_pending_reminders(self, today: date) -> list[tuple[AutoBookOrder, User]]: ...
+    async def list_booked_pending_reminders(self, today: date) -> list[tuple[AutoBookOrder, User]]:
+        """Return booked unsent **Auto-book orders** for active users, not departed before ``today``."""
+        ...
 
-    async def mark_reminder_sent(self, order_id: int, now: datetime) -> AutoBookOrder | None: ...
+    async def mark_reminder_sent(self, order_id: int, now: datetime) -> AutoBookOrder | None:
+        """Record the **Departure reminder** for an unsent **Auto-book order**.
+
+        Sets ``reminder_sent_at`` and ``updated_at`` to ``now`` only when the
+        order exists and ``reminder_sent_at`` is still unset. Returns the
+        updated order, or ``None`` when the update matched no unsent order
+        (missing order or reminder already recorded). Never overwrites an
+        existing reminder timestamp.
+        """
+        ...
 
 
 class Database(Protocol):
