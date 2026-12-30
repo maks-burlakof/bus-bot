@@ -7,15 +7,13 @@ from dotenv import load_dotenv
 
 from bus_bot.adapters.clock import SystemClock
 from bus_bot.adapters.db.factory import build_database
-from bus_bot.adapters.db.migrations import run_migrations
 from bus_bot.config.settings import Settings
 from bus_bot.use_cases.invites import GenerateInviteCodesUseCase
 
 
 async def _generate(settings: Settings, count: int, prune: bool) -> list[str]:
-    if settings.db_backend == "sqlite":
-        await run_migrations(settings.database_path, settings.timezone)
     db = build_database(settings)
+    await db.prepare()
     await db.connect()
     try:
         use_case = GenerateInviteCodesUseCase(db, SystemClock(settings.tz))

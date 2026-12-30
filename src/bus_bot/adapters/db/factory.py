@@ -8,4 +8,8 @@ def build_database(settings: Settings) -> Database:
         from bus_bot.adapters.db.mongodb import MongoDatabase
 
         return MongoDatabase(settings.mongodb_url, settings.mongodb_database)
-    return SqliteDatabase(settings.database_path)
+    return SqliteDatabase(
+        settings.database_path,
+        timezone=settings.timezone,
+        auto_migrate=settings.auto_migrate,
+    )

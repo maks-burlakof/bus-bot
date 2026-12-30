@@ -5,6 +5,8 @@ from zoneinfo import ZoneInfo
 from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from bus_bot.domain.constants import DEFAULT_TIMEZONE
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -28,7 +30,7 @@ class Settings(BaseSettings):
     atlas_app_version: str = "2.72.0"
     atlas_token_key: SecretStr = SecretStr("dev-atlas-token-key")
     log_level: str = "INFO"
-    timezone: str = "Europe/Minsk"
+    timezone: str = DEFAULT_TIMEZONE
     environment: Literal["development", "production", "test"] = "production"
     notify_check_from: str = "Шумилино"
     notify_check_to: str = "Минск"

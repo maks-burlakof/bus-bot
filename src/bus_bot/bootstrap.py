@@ -12,7 +12,6 @@ from aiogram.types import BotCommandScopeChat, ErrorEvent
 from bus_bot.adapters.atlas import AtlasApiClient
 from bus_bot.adapters.clock import SystemClock
 from bus_bot.adapters.db.factory import build_database
-from bus_bot.adapters.db.migrations import MigrationReport, run_migrations
 from bus_bot.adapters.providers.routeby import RouteByRideProvider
 from bus_bot.adapters.security import FernetTokenCipher
 from bus_bot.adapters.telegram.notifier import AiogramNotifier
@@ -25,7 +24,7 @@ from bus_bot.drivers.telegram.middleware import (
 )
 from bus_bot.drivers.telegram.texts import MessageCatalog
 from bus_bot.ports.atlas import AtlasClient
-from bus_bot.ports.database import Database
+from bus_bot.ports.database import Database, MigrationReport
 from bus_bot.ports.security import TokenCipher
 from bus_bot.use_cases.access import ListAccessHistoryUseCase, RequestAccessUseCase, ResolveAccessRequestUseCase
 from bus_bot.use_cases.announcements import SendAnnouncementUseCase
@@ -261,9 +260,8 @@ class Container:
         self.read_logs = ReadLogsUseCase(settings.resolved_log_file)
 
     async def startup(self) -> MigrationReport | None:
-        report: MigrationReport | None = None
-        if self.settings.auto_migrate and self.settings.db_backend == "sqlite":
-            report = await run_migrations(self.settings.database_path, self.settings.timezone)
+        report = await self.db.prepare()
+        if report is not None:
             logger.info(
                 "database.migrated",
                 applied=report.applied,
