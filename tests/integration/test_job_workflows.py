@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
-from datetime import time, timedelta
+from datetime import date, time, timedelta
 
 from bus_bot.adapters.db.sqlite import SqliteDatabase
 from bus_bot.adapters.security import FernetTokenCipher
@@ -38,8 +38,8 @@ from bus_bot.use_cases.tracking import (
     TrackRidesJobUseCase,
 )
 from bus_bot.workflows import (
-    AutoBookFlow,
     AutoBookTestWorkflow,
+    AutoBookWorkflow,
     DepartureReminderJobWorkflow,
     JobFailureHandler,
     NotifyJobWorkflow,
@@ -89,19 +89,40 @@ async def _prepare_auto_book(
     await db.passenger_profiles.save(user_id, "Максим", "Бурлаков", clock.now())
 
 
+async def _create_track(
+    db: SqliteDatabase,
+    clock: FixedClock,
+    user_id: int,
+    *,
+    days: int = 1,
+    travel_date: date | None = None,
+    departure: time = time(4, 30),
+    auto_book: bool = False,
+) -> TrackedRide:
+    when = travel_date if travel_date is not None else clock.today() + timedelta(days=days)
+    track = await db.tracks.create(
+        user_id,
+        when,
+        "Витебск",
+        "Минск",
+        departure,
+        clock.now(),
+    )
+    if auto_book:
+        await db.tracks.set_auto_book(track.id, user_id, True, clock.now())
+    return track
+
+
 def _ride() -> Ride:
     return replace(make_ride("04:30", "08:40", 13, 2), ride_id="ride-1", operator_id="652")
 
 
-def _auto_book_flow(
+def _auto_book_use_case(
     db: SqliteDatabase,
     clock: FixedClock,
-    notifier: RecordingNotifier,
     client: FakeAtlasClient,
-    *,
-    interval: float = 0.05,
-) -> AutoBookFlow:
-    use_case = AutoBookTicketUseCase(
+) -> AutoBookTicketUseCase:
+    return AutoBookTicketUseCase(
         db,
         clock,
         client,
@@ -109,8 +130,18 @@ def _auto_book_flow(
         order_ready_timeout=1,
         order_ready_poll_interval=0,
     )
-    return AutoBookFlow(
-        use_case,
+
+
+def _auto_book_workflow(
+    db: SqliteDatabase,
+    clock: FixedClock,
+    notifier: RecordingNotifier,
+    client: FakeAtlasClient,
+    *,
+    interval: float = 0.05,
+) -> AutoBookWorkflow:
+    return AutoBookWorkflow(
+        _auto_book_use_case(db, clock, client),
         notifier,
         atlas_base_url="https://atlasbus.by",
         progress_interval_seconds=interval,
@@ -122,15 +153,31 @@ def _track_workflow(
     clock: FixedClock,
     provider: FakeRideProvider,
     notifier: RecordingNotifier,
-    flow: AutoBookFlow,
+    auto_book_workflow: AutoBookWorkflow,
 ) -> TrackJobWorkflow:
     return TrackJobWorkflow(
         update_system_state=UpdateSystemStateUseCase(db, clock),
         clock=clock,
         track_job=TrackRidesJobUseCase(db, clock, provider),
         notifier=notifier,
-        auto_book_flow=flow,
+        auto_book_workflow=auto_book_workflow,
         schedule_track_retry=ScheduleTrackRetryUseCase(db, clock),
+        mark_track_found=MarkTrackFoundUseCase(db, clock),
+        mark_track_booked=MarkTrackBookedUseCase(db, clock),
+    )
+
+
+def _autobook_test_workflow(
+    db: SqliteDatabase,
+    clock: FixedClock,
+    provider: FakeRideProvider,
+    notifier: RecordingNotifier,
+    auto_book_workflow: AutoBookWorkflow,
+) -> AutoBookTestWorkflow:
+    return AutoBookTestWorkflow(
+        provider=provider,
+        notifier=notifier,
+        auto_book_workflow=auto_book_workflow,
         mark_track_found=MarkTrackFoundUseCase(db, clock),
         mark_track_booked=MarkTrackBookedUseCase(db, clock),
     )
@@ -143,18 +190,11 @@ async def test_track_job_without_auto_book_marks_found_and_records_state(
     notifier: RecordingNotifier,
 ) -> None:
     profile = await _create_user(db, clock)
-    track = await db.tracks.create(
-        profile.user_id,
-        clock.today() + timedelta(days=1),
-        "Витебск",
-        "Минск",
-        time(4, 30),
-        clock.now(),
-    )
+    track = await _create_track(db, clock, profile.user_id)
     provider.rides[0] = _ride()
-    flow = _auto_book_flow(db, clock, notifier, FakeAtlasClient())
+    workflow = _auto_book_workflow(db, clock, notifier, FakeAtlasClient())
 
-    await _track_workflow(db, clock, provider, notifier, flow)()
+    await _track_workflow(db, clock, provider, notifier, workflow)()
 
     updated = await db.tracks.get(track.id)
     assert updated is not None and updated.status is TrackStatus.FOUND
@@ -174,19 +214,11 @@ async def test_track_job_without_permission_does_not_auto_book(
     notifier: RecordingNotifier,
 ) -> None:
     profile = await _create_user(db, clock)
-    track = await db.tracks.create(
-        profile.user_id,
-        clock.today() + timedelta(days=1),
-        "Витебск",
-        "Минск",
-        time(4, 30),
-        clock.now(),
-    )
-    await db.tracks.set_auto_book(track.id, profile.user_id, True, clock.now())
+    track = await _create_track(db, clock, profile.user_id, auto_book=True)
     provider.rides[0] = _ride()
-    flow = _auto_book_flow(db, clock, notifier, FakeAtlasClient())
+    workflow = _auto_book_workflow(db, clock, notifier, FakeAtlasClient())
 
-    await _track_workflow(db, clock, provider, notifier, flow)()
+    await _track_workflow(db, clock, provider, notifier, workflow)()
 
     updated = await db.tracks.get(track.id)
     assert updated is not None and updated.status is TrackStatus.FOUND
@@ -201,19 +233,12 @@ async def test_track_job_delivery_failure_leaves_track_active(
     notifier: RecordingNotifier,
 ) -> None:
     profile = await _create_user(db, clock)
-    track = await db.tracks.create(
-        profile.user_id,
-        clock.today() + timedelta(days=1),
-        "Витебск",
-        "Минск",
-        time(4, 30),
-        clock.now(),
-    )
+    track = await _create_track(db, clock, profile.user_id)
     provider.rides[0] = _ride()
     notifier.seats_result = DeliveryResult(ok=False, error="blocked")
-    flow = _auto_book_flow(db, clock, notifier, FakeAtlasClient())
+    workflow = _auto_book_workflow(db, clock, notifier, FakeAtlasClient())
 
-    await _track_workflow(db, clock, provider, notifier, flow)()
+    await _track_workflow(db, clock, provider, notifier, workflow)()
 
     updated = await db.tracks.get(track.id)
     assert updated is not None and updated.status is TrackStatus.ACTIVE
@@ -228,20 +253,12 @@ async def test_track_job_auto_book_success(
 ) -> None:
     profile = await _create_user(db, clock)
     await _prepare_auto_book(db, clock, profile.user_id)
-    track = await db.tracks.create(
-        profile.user_id,
-        clock.today() + timedelta(days=1),
-        "Витебск",
-        "Минск",
-        time(4, 30),
-        clock.now(),
-    )
-    await db.tracks.set_auto_book(track.id, profile.user_id, True, clock.now())
+    track = await _create_track(db, clock, profile.user_id, auto_book=True)
     provider.rides[0] = _ride()
     client = FakeAtlasClient()
-    flow = _auto_book_flow(db, clock, notifier, client)
+    workflow = _auto_book_workflow(db, clock, notifier, client)
 
-    await _track_workflow(db, clock, provider, notifier, flow)()
+    await _track_workflow(db, clock, provider, notifier, workflow)()
 
     updated = await db.tracks.get(track.id)
     assert updated is not None and updated.status is TrackStatus.BOOKED
@@ -267,20 +284,12 @@ async def test_track_job_auto_book_failure_schedules_retry(
 ) -> None:
     profile = await _create_user(db, clock)
     await _prepare_auto_book(db, clock, profile.user_id)
-    track = await db.tracks.create(
-        profile.user_id,
-        clock.today() + timedelta(days=1),
-        "Витебск",
-        "Минск",
-        time(4, 30),
-        clock.now(),
-    )
-    await db.tracks.set_auto_book(track.id, profile.user_id, True, clock.now())
+    track = await _create_track(db, clock, profile.user_id, auto_book=True)
     provider.rides[0] = _ride()
     client = FakeAtlasClient(confirm_error=AtlasAuthError("boom"))
-    flow = _auto_book_flow(db, clock, notifier, client)
+    workflow = _auto_book_workflow(db, clock, notifier, client)
 
-    await _track_workflow(db, clock, provider, notifier, flow)()
+    await _track_workflow(db, clock, provider, notifier, workflow)()
 
     updated = await db.tracks.get(track.id)
     assert updated is not None and updated.status is TrackStatus.ACTIVE
@@ -289,6 +298,30 @@ async def test_track_job_auto_book_failure_schedules_retry(
     assert client.canceled_orders == ["atlas-order-1"]
     assert notifier.auto_book_failures
     assert notifier.auto_book_failures[0][2] == "boom"
+    assert notifier.auto_book_failure_message_ids == [1]
+
+
+async def test_track_job_auto_book_failure_after_failed_seats_delivery(
+    db: SqliteDatabase,
+    clock: FixedClock,
+    provider: FakeRideProvider,
+    notifier: RecordingNotifier,
+) -> None:
+    profile = await _create_user(db, clock)
+    await _prepare_auto_book(db, clock, profile.user_id)
+    track = await _create_track(db, clock, profile.user_id, auto_book=True)
+    provider.rides[0] = _ride()
+    notifier.seats_result = DeliveryResult(ok=False, error="blocked")
+    client = FakeAtlasClient(confirm_error=AtlasAuthError("boom"))
+    workflow = _auto_book_workflow(db, clock, notifier, client)
+
+    await _track_workflow(db, clock, provider, notifier, workflow)()
+
+    updated = await db.tracks.get(track.id)
+    assert updated is not None and updated.status is TrackStatus.ACTIVE
+    assert updated.retry_at == clock.now() + timedelta(seconds=AUTO_BOOK_RETRY_PAUSE_SECONDS)
+    assert notifier.seats
+    assert notifier.auto_book_failures
     assert notifier.auto_book_failure_message_ids == [1]
 
 
@@ -301,20 +334,19 @@ async def test_track_job_cutoff_notification_failure_is_logged(
     profile = await _create_user(db, clock)
     await _prepare_auto_book(db, clock, profile.user_id)
     now = clock.now()
-    track = await db.tracks.create(
+    track = await _create_track(
+        db,
+        clock,
         profile.user_id,
-        now.date(),
-        "Витебск",
-        "Минск",
-        time(12, 30),
-        now,
+        travel_date=now.date(),
+        departure=time(12, 30),
+        auto_book=True,
     )
-    await db.tracks.set_auto_book(track.id, profile.user_id, True, now)
     provider.rides = [make_ride("12:30", "13:00", 35, 0)]
     notifier.auto_book_disabled_result = DeliveryResult(ok=False, error="blocked")
-    flow = _auto_book_flow(db, clock, notifier, FakeAtlasClient())
+    workflow = _auto_book_workflow(db, clock, notifier, FakeAtlasClient())
 
-    await _track_workflow(db, clock, provider, notifier, flow)()
+    await _track_workflow(db, clock, provider, notifier, workflow)()
 
     updated = await db.tracks.get(track.id)
     assert updated is not None and updated.status is TrackStatus.ACTIVE
@@ -323,7 +355,7 @@ async def test_track_job_cutoff_notification_failure_is_logged(
     assert len(notifier.auto_book_disabled) == 1
 
 
-async def test_auto_book_flow_handles_progress_send_failure(
+async def test_auto_book_workflow_handles_progress_send_failure(
     db: SqliteDatabase,
     clock: FixedClock,
     notifier: RecordingNotifier,
@@ -332,18 +364,11 @@ async def test_auto_book_flow_handles_progress_send_failure(
     await _prepare_auto_book(db, clock, profile.user_id)
     user = await db.users.get(profile.user_id)
     assert user is not None
-    track = await db.tracks.create(
-        profile.user_id,
-        clock.today() + timedelta(days=1),
-        "Витебск",
-        "Минск",
-        time(4, 30),
-        clock.now(),
-    )
+    track = await _create_track(db, clock, profile.user_id)
     notifier.auto_book_progress_error = RuntimeError("send failed")
-    flow = _auto_book_flow(db, clock, notifier, FakeAtlasClient())
+    workflow = _auto_book_workflow(db, clock, notifier, FakeAtlasClient())
 
-    order = await flow(track, user, _ride())
+    order = await workflow(track, user, _ride())
 
     assert order.atlas_order_id == "atlas-order-1"
     assert notifier.auto_book_progress
@@ -351,7 +376,7 @@ async def test_auto_book_flow_handles_progress_send_failure(
     assert notifier.auto_book_success_message_ids == [None]
 
 
-async def test_auto_book_flow_stops_progress_on_edit_failure(
+async def test_auto_book_workflow_skips_progress_when_message_not_delivered(
     db: SqliteDatabase,
     clock: FixedClock,
     notifier: RecordingNotifier,
@@ -360,23 +385,29 @@ async def test_auto_book_flow_stops_progress_on_edit_failure(
     await _prepare_auto_book(db, clock, profile.user_id)
     user = await db.users.get(profile.user_id)
     assert user is not None
-    track = await db.tracks.create(
-        profile.user_id,
-        clock.today() + timedelta(days=1),
-        "Витебск",
-        "Минск",
-        time(4, 30),
-        clock.now(),
-    )
-    client = FakeAtlasClient()
-    use_case = AutoBookTicketUseCase(
-        db,
-        clock,
-        client,
-        GetAtlasIdTokenUseCase(db, clock, client, CIPHER),
-        order_ready_timeout=1,
-        order_ready_poll_interval=0,
-    )
+    track = await _create_track(db, clock, profile.user_id)
+    notifier.auto_book_progress_result = DeliveryResult(ok=False, error="blocked")
+    workflow = _auto_book_workflow(db, clock, notifier, FakeAtlasClient())
+
+    order = await workflow(track, user, _ride())
+
+    assert order.atlas_order_id == "atlas-order-1"
+    assert notifier.auto_book_progress
+    assert notifier.auto_book_progress_updates == []
+    assert notifier.auto_book_success_message_ids == [None]
+
+
+async def test_auto_book_workflow_stops_progress_on_edit_failure(
+    db: SqliteDatabase,
+    clock: FixedClock,
+    notifier: RecordingNotifier,
+) -> None:
+    profile = await _create_user(db, clock)
+    await _prepare_auto_book(db, clock, profile.user_id)
+    user = await db.users.get(profile.user_id)
+    assert user is not None
+    track = await _create_track(db, clock, profile.user_id)
+    use_case = _auto_book_use_case(db, clock, FakeAtlasClient())
 
     async def slow_auto_book(
         track: TrackedRide,
@@ -387,21 +418,56 @@ async def test_auto_book_flow_stops_progress_on_edit_failure(
         return await use_case(track, user, ride)
 
     notifier.auto_book_progress_update_error = RuntimeError("edit failed")
-    flow = AutoBookFlow(
+    workflow = AutoBookWorkflow(
         slow_auto_book,
         notifier,
         atlas_base_url="https://atlasbus.by",
         progress_interval_seconds=0.02,
     )
 
-    order = await flow(track, user, _ride())
+    order = await workflow(track, user, _ride())
 
     assert order.atlas_order_id == "atlas-order-1"
     assert notifier.auto_book_progress_updates
     assert notifier.auto_book_success_message_ids == [1]
 
 
-async def test_auto_book_test_workflow_success_and_delivery_failure(
+async def test_auto_book_workflow_stops_progress_on_rejected_edit(
+    db: SqliteDatabase,
+    clock: FixedClock,
+    notifier: RecordingNotifier,
+) -> None:
+    profile = await _create_user(db, clock)
+    await _prepare_auto_book(db, clock, profile.user_id)
+    user = await db.users.get(profile.user_id)
+    assert user is not None
+    track = await _create_track(db, clock, profile.user_id)
+    use_case = _auto_book_use_case(db, clock, FakeAtlasClient())
+
+    async def slow_auto_book(
+        track: TrackedRide,
+        user: User,
+        ride: Ride,
+    ) -> AutoBookOrder:
+        await asyncio.sleep(0.08)
+        return await use_case(track, user, ride)
+
+    notifier.auto_book_progress_update_result = DeliveryResult(ok=False, error="blocked")
+    workflow = AutoBookWorkflow(
+        slow_auto_book,
+        notifier,
+        atlas_base_url="https://atlasbus.by",
+        progress_interval_seconds=0.02,
+    )
+
+    order = await workflow(track, user, _ride())
+
+    assert order.atlas_order_id == "atlas-order-1"
+    assert notifier.auto_book_progress_updates
+    assert notifier.auto_book_success_message_ids == [1]
+
+
+async def test_auto_book_test_workflow_success(
     db: SqliteDatabase,
     clock: FixedClock,
     provider: FakeRideProvider,
@@ -411,22 +477,9 @@ async def test_auto_book_test_workflow_success_and_delivery_failure(
     await _prepare_auto_book(db, clock, profile.user_id)
     user = await db.users.get(profile.user_id)
     assert user is not None
-    track = await db.tracks.create(
-        profile.user_id,
-        clock.today() + timedelta(days=1),
-        "Витебск",
-        "Минск",
-        time(4, 30),
-        clock.now(),
-    )
-    flow = _auto_book_flow(db, clock, notifier, FakeAtlasClient())
-    workflow = AutoBookTestWorkflow(
-        provider=provider,
-        notifier=notifier,
-        auto_book_flow=flow,
-        mark_track_found=MarkTrackFoundUseCase(db, clock),
-        mark_track_booked=MarkTrackBookedUseCase(db, clock),
-    )
+    track = await _create_track(db, clock, profile.user_id, auto_book=True)
+    auto_book_workflow = _auto_book_workflow(db, clock, notifier, FakeAtlasClient())
+    workflow = _autobook_test_workflow(db, clock, provider, notifier, auto_book_workflow)
 
     result = await workflow(user, track, _ride())
 
@@ -437,39 +490,42 @@ async def test_auto_book_test_workflow_success_and_delivery_failure(
     assert notifier.seats_auto_book == [True]
     assert notifier.auto_book_success[0][2] == "https://atlasbus.by/order/atlas-order-1"
 
-    failed_profile = await _create_user(db, clock, user_id=2002)
-    await _prepare_auto_book(db, clock, failed_profile.user_id)
-    failed_user = await db.users.get(failed_profile.user_id)
-    assert failed_user is not None
-    failed_track = await db.tracks.create(
-        failed_profile.user_id,
-        clock.today() + timedelta(days=2),
-        "Витебск",
-        "Минск",
-        time(4, 30),
-        clock.now(),
-    )
+
+async def test_auto_book_test_workflow_failure_marks_found_only_when_delivered(
+    db: SqliteDatabase,
+    clock: FixedClock,
+    provider: FakeRideProvider,
+    notifier: RecordingNotifier,
+) -> None:
+    profile = await _create_user(db, clock)
+    await _prepare_auto_book(db, clock, profile.user_id)
+    user = await db.users.get(profile.user_id)
+    assert user is not None
+    track = await _create_track(db, clock, profile.user_id, auto_book=True)
+    failed_client = FakeAtlasClient(confirm_error=AtlasAuthError("boom"))
+    auto_book_workflow = _auto_book_workflow(db, clock, notifier, failed_client)
+    workflow = _autobook_test_workflow(db, clock, provider, notifier, auto_book_workflow)
+
+    result = await workflow(user, track, _ride())
+
+    assert not result.ok and result.error == "boom"
+    stored = await db.tracks.get(track.id)
+    assert stored is not None and stored.status is TrackStatus.FOUND
+    assert notifier.auto_book_failures
+
+    second_profile = await _create_user(db, clock, user_id=2002)
+    await _prepare_auto_book(db, clock, second_profile.user_id)
+    second_user = await db.users.get(second_profile.user_id)
+    assert second_user is not None
+    second_track = await _create_track(db, clock, second_profile.user_id, days=2, auto_book=True)
     notifier.seats_result = DeliveryResult(ok=False, error="blocked")
-    failed_flow = _auto_book_flow(
-        db,
-        clock,
-        notifier,
-        FakeAtlasClient(confirm_error=AtlasAuthError("boom")),
-    )
-    failed_workflow = AutoBookTestWorkflow(
-        provider=provider,
-        notifier=notifier,
-        auto_book_flow=failed_flow,
-        mark_track_found=MarkTrackFoundUseCase(db, clock),
-        mark_track_booked=MarkTrackBookedUseCase(db, clock),
-    )
+    second_workflow = _autobook_test_workflow(db, clock, provider, notifier, auto_book_workflow)
 
-    failed_result = await failed_workflow(failed_user, failed_track, _ride())
+    second_result = await second_workflow(second_user, second_track, _ride())
 
-    assert not failed_result.ok and failed_result.error == "boom"
-    stored_failed = await db.tracks.get(failed_track.id)
-    assert stored_failed is not None and stored_failed.status is TrackStatus.ACTIVE
-    assert notifier.seats_auto_book[-1] is True
+    assert not second_result.ok and second_result.error == "boom"
+    stored_second = await db.tracks.get(second_track.id)
+    assert stored_second is not None and stored_second.status is TrackStatus.ACTIVE
 
 
 async def test_notify_job_workflow_marks_only_delivered_candidates(

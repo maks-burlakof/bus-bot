@@ -14,6 +14,7 @@ from bus_bot.domain.errors import (
     AutoBookError,
     AutoBookNotAllowedError,
 )
+from bus_bot.domain.links import atlas_order_url
 from bus_bot.domain.models import AutoBookOrderStatus
 from bus_bot.drivers.telegram.callbacks import (
     TicketsListCB,
@@ -61,7 +62,7 @@ def _kind_from_code(code: str) -> str:
 
 
 def _order_url(container: Container, order_id: str) -> str:
-    return f"{container.settings.atlas_base_url.rstrip('/')}/order/{order_id}"
+    return atlas_order_url(container.settings.atlas_base_url, order_id)
 
 
 async def _render_unavailable(screen: Screen, container: Container) -> None:

@@ -115,8 +115,8 @@ from bus_bot.use_cases.users import (
     UnbanUserUseCase,
 )
 from bus_bot.workflows import (
-    AutoBookFlow,
     AutoBookTestWorkflow,
+    AutoBookWorkflow,
     DepartureReminderJobWorkflow,
     JobFailureHandler,
     NotifyJobWorkflow,
@@ -265,7 +265,7 @@ class Container:
         self.database_view = GetDatabaseViewUseCase(db)
         self.read_logs = ReadLogsUseCase(settings.resolved_log_file)
 
-        self.auto_book_flow = AutoBookFlow(
+        self.auto_book_workflow = AutoBookWorkflow(
             self.auto_book_ticket,
             notifier,
             atlas_base_url=settings.atlas_base_url,
@@ -276,7 +276,7 @@ class Container:
             clock=clock,
             track_job=self.track_job,
             notifier=notifier,
-            auto_book_flow=self.auto_book_flow,
+            auto_book_workflow=self.auto_book_workflow,
             schedule_track_retry=self.schedule_track_retry,
             mark_track_found=self.mark_track_found,
             mark_track_booked=self.mark_track_booked,
@@ -284,7 +284,7 @@ class Container:
         self.autobook_test_workflow = AutoBookTestWorkflow(
             provider=provider,
             notifier=notifier,
-            auto_book_flow=self.auto_book_flow,
+            auto_book_workflow=self.auto_book_workflow,
             mark_track_found=self.mark_track_found,
             mark_track_booked=self.mark_track_booked,
         )
